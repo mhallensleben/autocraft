@@ -10,6 +10,7 @@ import type { WorkerConfig } from "./config.ts";
 import { checkoutRefs, checkoutsLine, isCommitId, resolveGate, type GateEnv } from "./gate.ts";
 import type { CheckoutRef, GateConfig } from "./ext-checkouts.ts";
 import { downloadAndExtract } from "./tarball.ts";
+import { githubCodeload } from "../github/host.ts";
 
 /** The largest extra checkout archive a build pod or a workspace session takes in. */
 export const EXT_ARCHIVE_MAX_BYTES = 1024 ** 3;
@@ -95,7 +96,7 @@ export async function fetchCheckout(workDir: string, repo: string, ref: string, 
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });
   try {
-    await downloadAndExtract(`https://codeload.github.com/${slugOf(repo)}/tar.gz/${ref}`, tmp, EXT_ARCHIVE_MAX_BYTES, undefined, fetchImpl);
+    await downloadAndExtract(`${githubCodeload()}/${slugOf(repo)}/tar.gz/${ref}`, tmp, EXT_ARCHIVE_MAX_BYTES, undefined, fetchImpl);
     writeFileSync(join(tmp, ".complete"), "");
     rmSync(dir, { recursive: true, force: true });
     try {

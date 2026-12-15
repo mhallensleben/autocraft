@@ -131,6 +131,8 @@ export interface User {
   writeRepos: RepoName[];
   /** repos the user runs: an operator on every repo, a maintainer where GitHub grants write; per-repo and per-item actions (commands, hold, releases, areas) show for these */
   runRepos: RepoName[];
+  /** the instance's GitHub Enterprise Cloud host (`<subdomain>.ghe.com`); absent: github.com */
+  githubHost?: string;
 }
 export type InferenceTier = "top" | "mid" | "small";
 export type InferenceEffort = "low" | "medium" | "high" | "xhigh" | "max";

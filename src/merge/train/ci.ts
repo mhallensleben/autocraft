@@ -34,6 +34,7 @@ import { BatchGit } from "../batch-git.ts";
 import { getBatch, MAX_BUILD_TRIES, updateBatch } from "../batch-store.ts";
 import { approveBatchRuns, markReread, STALE_RUNS_NOTE } from "../ci-approval.ts";
 import { repoHasNoCi } from "../no-ci.ts";
+import { itemWebUrl, prUrlPattern } from "../../github/host.ts";
 import type { Car, CarCheck, CarCi, CarCiReading, CarCiState, CarRun, FirstFailure, OwnCi, RerunStart, TipGreen, TrainDeps } from "./types.ts";
 
 /** The audit login of the train's CI writes (the login of the cars' `batch-start` rows). */
@@ -73,7 +74,6 @@ export const UNREPORTED_NOTE = "a required check never reports on merge cars; th
 /** The job a no-CI repo's tip build fails as (FirstFailure.job, prefix). */
 export const TIP_BUILD_JOB = "AutoCraft tip build";
 
-const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/pull\/(\d+)$/;
 const oneLine = (s: string, n = 300): string => s.replace(/\s+/g, " ").trim().slice(0, n);
 
 // ---- what the tip reports, and the pure judgement --------------------------------
@@ -503,17 +503,17 @@ export function githubCarCi(db: Db, deps: TrainDeps, o: CarCiOptions = {}): CarC
         const base = await branchOf(db, repo);
         const below = car.below !== null ? (await loadCars(db, [car.below])).get(car.below) ?? null : null;
         const on = below ? `Builds on ${below.pr ? `[${repo}#${below.pr.number}](${below.pr.url})` : `\`${below.branch}\``}; lands after it.\n\n` : "";
-        const links = car.members.map((m) => `- [${repo}#${m.number}](https://github.com/${slugOf(repo)}/pull/${m.number})`).join("\n");
+        const links = car.members.map((m) => `- [${repo}#${m.number}](${itemWebUrl(slugOf(repo), "pr", m.number)})`).join("\n");
         const body = `${on}Lands ${car.members.length} approved pull request${car.members.length === 1 ? "" : "s"} together. Each one is merged with its own commits.\n\n${links}\n`;
         // A crash after `gh pr create` leaves a PR for this branch: adopt it instead of failing on "already exists".
         const owner = fork.split("/")[0]!;
         const sel = await ownPrSelect(db, repo, [owner], base);
         const found = await deps.exec("gh", ["pr", "list", "--repo", slugOf(repo), "--state", "open", "--head", car.branch, "--json", sel.json, "--jq", sel.jq]);
         const existing = found.code === 0 ? found.stdout.trim().split("\n")[0] ?? "" : "";
-        const pr = PR_URL.test(existing) ? { code: 0, stdout: existing, stderr: "" }
+        const pr = prUrlPattern().test(existing) ? { code: 0, stdout: existing, stderr: "" }
           : await ghOpenPr(w, g, deps.exec, "batch-pr", { repo, target: `${repo}:${car.branch}`, base, head: `${owner}:${car.branch}`, title: `Integration batch ${car.branch}`, body }, { by: "fixed" }, { run });
         const url = pr.stdout.trim().split("\n").pop() ?? "";
-        const m = url.match(PR_URL);
+        const m = url.match(prUrlPattern());
         if (pr.code !== 0 || !m) return { ok: false, error: `the car's PR was not opened: ${oneLine(pr.stderr || pr.stdout)}` };
         const opened = { number: Number(m[1]), url };
         const prAt = at();

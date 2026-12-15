@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { afterEach, describe, test } from "node:test";
+import { GithubHostError, adoptGithubHost, applyGithubHost, githubApi, parseGithubHost, prUrlPattern, resetAdoptedGithubHost } from "../src/github/host.ts";
+import { appChildEnv, identityGitArgs } from "../src/github/install-token.ts";
+import { parseRefs } from "../src/discord/refs.ts";
+import { EXTERNAL_LINK_REASON, sensitiveReasons } from "../src/core/sensitive.ts";
+
+const TENANT = "octocorp.ghe.com";
+const onTenant = (): void => { process.env.AUTOCRAFT_GITHUB_HOST = TENANT; };
+afterEach(() => { delete process.env.AUTOCRAFT_GITHUB_HOST; resetAdoptedGithubHost(); });
+
+describe("GitHub host setting", () => {
+  test("takes a ghe.com tenant however it is written and refuses every other host", () => {
+    assert.equal(parseGithubHost(` https://OctoCorp.ghe.com/ `), TENANT);
+    assert.equal(parseGithubHost(undefined), parseGithubHost("github.com"));
+    for (const bad of ["github.example.com", "ghe.com", "a.b.ghe.com", "octocorp.ghe.com.example", "-x.ghe.com", "octocorp.ghe.com/api/v3"]) {
+      assert.throws(() => parseGithubHost(bad), GithubHostError, bad);
+    }
+  });
+
+  test("points gh at the tenant at startup and refuses a GH_HOST that names another host", () => {
+    const env: NodeJS.ProcessEnv = { AUTOCRAFT_GITHUB_HOST: TENANT };
+    applyGithubHost(env);
+    assert.equal(env.GH_HOST, TENANT);
+    assert.throws(() => applyGithubHost({ AUTOCRAFT_GITHUB_HOST: TENANT, GH_HOST: "github.com" }), GithubHostError);
+    const dotcom: NodeJS.ProcessEnv = {};
+    applyGithubHost(dotcom);
+    assert.equal(dotcom.GH_HOST, undefined);
+  });
+
+  test("a worker takes the host its task names, and refuses one that is not supported", () => {
+    adoptGithubHost(TENANT);
+    assert.ok(githubApi().endsWith(TENANT));
+    assert.throws(() => adoptGithubHost("github.example.com"), GithubHostError);
+  });
+});
+
+describe("app identity on a tenant", () => {
+  const token = `ghs_${"Tn7".repeat(12)}`;
+  const fill = (host: string, env: Record<string, string>) =>
+    spawnSync("git", ["-c", "core.fsmonitor=false", ...identityGitArgs({ kind: "app", token }), "credential", "fill"], {
+      env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" }, input: `protocol=https\nhost=${host}\n\n`, encoding: "utf8",
+    });
+
+  test("gh children are pointed at the tenant", () => {
+    onTenant();
+    assert.equal(appChildEnv(token, { PATH: "/usr/bin" }).GH_HOST, TENANT);
+    delete process.env.AUTOCRAFT_GITHUB_HOST;
+    assert.equal(appChildEnv(token, { PATH: "/usr/bin" }).GH_HOST, undefined);
+  });
+
+  test("git gets the installation token for the tenant and never for github.com", () => {
+    onTenant();
+    const env = appChildEnv(token, { PATH: process.env.PATH ?? "" });
+    const own = fill(TENANT, env);
+    assert.equal(own.status, 0, own.stderr);
+    assert.match(own.stdout, new RegExp(`^password=${token}$`, "m"));
+    assert.ok(!fill("github.com", env).stdout.includes(token));
+  });
+});
+
+describe("links on a tenant", () => {
+  const repos = [{ owner: "acme", name: "widgets" }];
+
+  test("item and pull request URLs are read on the tenant, and github.com ones are not", () => {
+    onTenant();
+    assert.deepEqual(parseRefs(`see https://${TENANT}/acme/widgets/pull/12`, repos), [{ repo: "widgets", number: 12 }]);
+    assert.deepEqual(parseRefs("see https://github.com/acme/widgets/pull/12", repos), []);
+    assert.ok(prUrlPattern().test(`https://${TENANT}/acme/widgets/pull/3`));
+    assert.ok(!prUrlPattern().test("https://github.com/acme/widgets/pull/3"));
+  });
+
+  test("a docs link to github.com counts as third-party on a tenant, one to the tenant's own org does not", () => {
+    const docs = (url: string) => `diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1,0 +1,1 @@\n+[x](${url})\n`;
+    onTenant();
+    assert.ok(!sensitiveReasons(docs(`https://${TENANT}/acme/widgets`), "acme").includes(EXTERNAL_LINK_REASON));
+    assert.ok(sensitiveReasons(docs("https://github.com/acme/widgets"), "acme").includes(EXTERNAL_LINK_REASON));
+    delete process.env.AUTOCRAFT_GITHUB_HOST;
+    assert.ok(!sensitiveReasons(docs("https://github.com/acme/widgets"), "acme").includes(EXTERNAL_LINK_REASON));
+  });
+});

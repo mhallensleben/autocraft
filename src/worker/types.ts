@@ -60,6 +60,8 @@ export type ClaimedTask = {
   sourceSetting?: string;
   /** Every repo owner the server knows, by repo name: a worker has no database to look up the task's repo or the repos its CI gate reads. */
   owners?: Record<string, string>;
+  /** The instance's GitHub host when it is not github.com (src/github/host.ts): a worker has no environment of its own for it. */
+  githubHost?: string;
   /** The instance's gate workflow and extra checkouts (ext-checkouts.ts); absent: no gate. */
   gateConfig?: GateConfig;
   /** Unified diff (git format, at most 1 MiB) applied to the source before the first step. */

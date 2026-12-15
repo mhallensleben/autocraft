@@ -32,6 +32,7 @@ import { readToolchain, toolchainRefusal, type BuiltWith } from "../warm/toolcha
 import { checkServiceUrl } from "./config.ts";
 import { WorkerApi } from "./client.ts";
 import { slugIn } from "../owners.ts";
+import { adoptGithubHost } from "../github/host.ts";
 import { gateInputs } from "./environment.ts";
 import { collectArtifacts, contentTypeOf } from "./executor.ts";
 import { checkoutRefs, checkoutsLine, resolveGate } from "./gate.ts";
@@ -151,6 +152,11 @@ async function sourceStage(e: PodEnv): Promise<number> {
     t = JSON.parse(readFileSync(join(e.work, "task.json"), "utf8")) as PodTask;
   } catch (err) {
     return fail(`source: the task file is missing (${(err as Error).message})`);
+  }
+  try {
+    adoptGithubHost(t.githubHost);
+  } catch (err) {
+    return fail(`source: ${(err as Error).message}`);
   }
   const slugOf = slugIn(t.owners);
   const src = join(e.work, "src");

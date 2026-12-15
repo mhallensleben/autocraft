@@ -3,9 +3,10 @@
 // hosts and path shapes in `allowedImage` are fetched, and only URLs that occur
 // in mirrored text of tracked repos (the `repos` lookup, see image-index.ts);
 // redirects are followed by hand and re-checked; the bot's token goes only to
-// github.com. Upstream fetches are limited to a few at a time, 5 MB each.
+// the GitHub host. Upstream fetches are limited to a few at a time, 5 MB each.
 import { knownOwner } from "../../owners.ts";
 import { readEnv } from "../../github/read.ts";
+import { githubHost } from "../../github/host.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -28,8 +29,8 @@ const REPO_DIR = fileURLToPath(new URL("../../..", import.meta.url));
 
 // The web renderer (web/src/ui/molecules/Markdown.tsx) keeps a copy of these rules to
 // decide which images to send through the proxy.
-const SOURCES: { host: string; path: RegExp; token?: boolean }[] = [
-  { host: "github.com", path: /^\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, token: true },
+const sources = (): { host: string; path: RegExp; token?: boolean }[] => [
+  { host: githubHost(), path: /^\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, token: true },
   { host: "private-user-images.githubusercontent.com", path: /^\/./ },
   { host: "user-images.githubusercontent.com", path: /^\/./ },
   { host: "raw.githubusercontent.com", path: /^\/storytold\/./ },
@@ -59,9 +60,9 @@ function check(raw: string, list: { host: string; path: RegExp }[]): URL | null 
 }
 
 /** The URL to fetch if `raw` is an image the proxy serves, else null. */
-export const allowedImage = (raw: string): URL | null => check(raw, SOURCES);
-const allowedRedirect = (raw: string): URL | null => check(raw, [...SOURCES, ...REDIRECT_ONLY]);
-const needsToken = (u: URL) => SOURCES.some((s) => s.token && s.host === u.hostname);
+export const allowedImage = (raw: string): URL | null => check(raw, sources());
+const allowedRedirect = (raw: string): URL | null => check(raw, [...sources(), ...REDIRECT_ONLY]);
+const needsToken = (u: URL) => sources().some((s) => s.token && s.host === u.hostname);
 
 // Served types, by magic bytes. SVG is never served: it is a document that
 // can carry script, and GitHub bodies rarely use it.

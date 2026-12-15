@@ -3,6 +3,7 @@
 // head commit). No Node imports: the Prompts page lists the template.
 
 import { dropMarkup, outsideCode, scrubMarkdown, type ScrubOptions } from "./public-text.ts";
+import { isWebHost } from "../../github/host.ts";
 
 export { outsideCode };
 
@@ -55,14 +56,12 @@ export function cleanLine(s: string | null | undefined, max?: number): string {
   return max !== undefined && t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
 }
 
-const SAME_OWNER_HOSTS = new Set(["github.com", "www.github.com"]);
-
-/** The link as it is posted when it is one the text may keep: https or http to github.com under `owner`, written by the URL parser. */
+/** The link as it is posted when it is one the text may keep: https or http to the GitHub host under `owner`, written by the URL parser. */
 function keptLink(url: string, owner: string | undefined): string | null {
   if (!owner) return null;
   try {
     const u = new URL(url);
-    const ok = (u.protocol === "https:" || u.protocol === "http:") && SAME_OWNER_HOSTS.has(u.hostname.toLowerCase())
+    const ok = (u.protocol === "https:" || u.protocol === "http:") && isWebHost(u.hostname)
       && u.pathname.split("/")[1]?.toLowerCase() === owner.toLowerCase();
     return ok && !/[`\\[\]<>]/.test(u.href) ? u.href : null;
   } catch {
@@ -71,7 +70,7 @@ function keptLink(url: string, owner: string | undefined): string | null {
 }
 
 /**
- * Review text without links, except links to github.com under `owner`. A markdown link elsewhere becomes its text; a bare
+ * Review text without links, except links to the GitHub host under `owner`. A markdown link elsewhere becomes its text; a bare
  * URL elsewhere becomes "(link removed)"; an issue or PR reference ("#12", "GH-12", "owner/repo#12"), which would link or
  * notify another thread, reads "issue 12". Code keeps its text (colours, anchors). What is left of the link syntax is
  * escaped (see scrubMarkdown).
@@ -141,7 +140,7 @@ export type ReviewPostInput = {
   points: string[];
   /** The head the review was written at. */
   head: string;
-  /** Owner (org or user) of the reviewed repo: links to github.com under it stay in the posted text. */
+  /** Owner (org or user) of the reviewed repo: links to the GitHub host under it stay in the posted text. */
   owner?: string;
   /** The short head of the commit our fix-up pushed after the review; set only for a carried review. */
   fixedIn?: string | null;
