@@ -6,6 +6,7 @@ import { isTrustPath } from "./trust-paths.ts";
 import { packageJsonChanges } from "./package-json.ts";
 import { manifestRiskChanged } from "./cargo-manifest.ts";
 import { lockfileReasons } from "./lockfiles.ts";
+import { sizeReasons } from "./diff-size.ts";
 import { SCRIPT_LIKE, runByWorkflow, runPaths, type WorkflowSteps } from "./workflow-runs.ts";
 import { onDotcom, ownContentHosts } from "../github/host.ts";
 
@@ -126,7 +127,7 @@ function externalLink(f: FileDiff, own: Set<string>, org: string): boolean {
 /**
  * The reasons (in a fixed order) this diff keeps a PR outside the merge rule. `org` is the GitHub org of the repo. `ctx`, as
  * the diff cache stores it beside the diff: `files` the whole head text of edited manifests and lockfiles, `runs` the
- * default branch's workflow steps (null or absent: unread).
+ * default branch's workflow steps (null or absent: unread). The size and churn limits are diff-size.ts's.
  */
 export function sensitiveReasons(diff: string, org: string, ctx: { files?: Record<string, string>; runs?: WorkflowSteps | null } = {}): string[] {
   // Hosts that do not count as third-party: the GitHub host's pages of the repo's own org, and on github.com the org's Pages site.
@@ -150,6 +151,6 @@ export function sensitiveReasons(diff: string, org: string, ctx: { files?: Recor
   return [
     ...(readme ? [README_REASON] : []), ...(brand ? [BRAND_REASON] : []), ...(ci ? [CI_FILES_REASON] : []), ...(kind ? [FILE_KIND_REASON] : []),
     ...lockfileReasons(sections, files), ...(unreadable ? [UNREADABLE_PATH_REASON] : []),
-    ...(external ? [EXTERNAL_LINK_REASON] : []),
+    ...(external ? [EXTERNAL_LINK_REASON] : []), ...sizeReasons(diff),
   ];
 }

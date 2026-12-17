@@ -2,11 +2,11 @@
 // the five Next variants (I6); nothing here reads a clock other than `facts.now` or writes anything.
 import {
   AUTO_RULE, askedByPerson, autoRepinText, type AfterUpdate, type UpdateFirst, BUILD_CHECK_LOSSES, carryBranch, carryKey, ciReportBoundMs, forkApprovalKey, fruitlessRestart, INFRA_RECHECK_MS, stuckRestartKey, noCheckReported, infraRetryMs, OFF_DEFAULT_MOVES, itemId, OWN_CI_BACKOFF_MS, OWN_CI_RERUNS, proposalOf, redMainCloseKey, refs, REPIN_MANY_TARGETS, runsAs, startedByPerson, triesKey,
-  type Ask, type BuildCheck, type CiWait, type CannotRule, type Cause, type LinkRule, type FailingTest, type Facts, type IssueFacts, type ItemKey, type LiveTask, type Next, type OffDefaultPin, type Part, type Pause, type RepinFacts,
+  type Ask, type BuildCheck, type CiWait, type CannotRule, type Cause, type LinkRule, type FailingTest, type Facts, type IssueFacts, type ItemKey, type ItemRow, type LiveTask, type Next, type OffDefaultPin, type Part, type Pause, type RepinFacts,
   type PausedWait, type PrFacts, type RunnerFacts, type Question, type QuestionOption, type Tries, type UnbuildableBase, type Wait, type WaitKind,
 } from "./contract.ts";
 import {
-  DIFF_UNREAD_MAX, HARNESS_KINDS, INFRA_FAILURES_MAX, WORK_TRIES_MAX, pushesOf,
+  DIFF_UNREAD_MAX, harnessTask, INFRA_FAILURES_MAX, WORK_TRIES_MAX, pushesOf,
   type HealthLayer, type InfraLayer, type Task, type TaskKind, type TaskScope, type TaskSpec, type TaskTrigger,
 } from "../task/contract.ts";
 import { unreadText } from "../task/retry.ts";
@@ -402,8 +402,15 @@ export function nextPr(f: PrFacts): Next {
   if (goal === "merge" && !f.row.fullReview && !f.review.finalCovered && !f.redMain) {
     return start(f, "review", "final", {}, "Approved without a full review; no check covers the head's code");
   }
+  // The automatic rule merges no change whose review found a part that stops it (Part.stop): a person decides, before any fix.
+  const stopped = goal === "merge" && f.row.approved?.login === AUTO_RULE ? stopParts(f.row.parts) : [];
+  if (stopped.length) return { type: "ask", ask: autoStopAsk(f, stopped), why: `The automatic rule does not merge this pull request: its review found ${stopList(stopped)}` };
   // 12
   if (planned.length) return reviewHold(f) ?? start(f, "fix", null, { parts: planned }, `Parts ${planned.join(", ")} are planned and not fixed`);
+  // A person's approval merges no known regression a person has not answered (Part.stop, Part.accepted): the planned fixes above
+  // go first, and the merge waits for the answer.
+  const regressed = goal === "merge" && personApproved(f.row) ? regressionParts(f.row.parts) : [];
+  if (regressed.length) return { type: "ask", ask: regressionAsk(f, regressed), why: `The merge waits for a person: its review found ${stopList(regressed)}` };
   // Goal review never reaches the merge checks: once its work is made it comes back with one recommendation.
   if (goal !== "merge") return { type: "ask", ask: recommendationAsk(f), why: "The planned work is made" };
   // The automatic rule merges only a change its review read in full; a person's approval merges whatever the review left
@@ -413,6 +420,16 @@ export function nextPr(f: PrFacts): Next {
     const reason = uncoveredReason(uncovered.files);
     const ask = sensitiveAsk(f, [reason]);
     return { type: "ask", ask: { ...ask, cause: { kind: "decision", head: f.github.head, taskId: uncovered.taskId, rule: "uncovered" } }, why: `The automatic rule does not merge this head: ${reason}` };
+  }
+  // The automatic rule merges only a bug fix, infra or test change by its code: a review must state the type, and one that finds
+  // a public API, a default change or a feature (or leaves the type unstated) leaves the merge to a person. An approval from before
+  // the check gets a final review that states it.
+  const typed = f.row.approved?.login === AUTO_RULE && !f.redMain ? f.review.changeType : undefined;
+  if (typed?.state === "missing") return start(f, "review", "final", {}, "No review of the head states the change's type for the automatic rule");
+  if (typed?.state === "flagged") {
+    const reason = typed.what.join("; ");
+    const ask = sensitiveAsk(f, [reason]);
+    return { type: "ask", ask: { ...ask, cause: { kind: "decision", head: f.github.head, taskId: typed.taskId, rule: "change-type" } }, why: `The automatic rule does not merge this head: ${reason}` };
   }
   // A PR that needs another item first (a pin on a PR of a tracked repo, or its text) is reviewed and fixed like any other, then
   // waits here before the merge steps, and is repinned once that PR merged.
@@ -873,8 +890,8 @@ export function implementedCloseKey(item: ItemKey, pr: number): string {
 // ---- holds ---------------------------------------------------------------------------------------------------------------
 
 /** The layers a task needs healthy: a harness kind runs no model call; every kind runs in a workspace pod (design 3.1). */
-function layersOf(kind: TaskKind): InfraLayer[] {
-  return HARNESS_KINDS.includes(kind) ? ["cluster", "pod", "workspace", "github"] : ["cluster", "pod", "workspace", "runner", "call"];
+function layersOf(task: Task | TaskSpec): InfraLayer[] {
+  return harnessTask(task) ? ["cluster", "pod", "workspace", "github"] : ["cluster", "pod", "workspace", "runner", "call"];
 }
 
 /**
@@ -937,7 +954,7 @@ export function queuedHold(task: Task | TaskSpec, facts: Facts): Wait | "harness
       }
     }
   }
-  const unhealthy = layersOf(task.kind).find((l) => f.infra[l]);
+  const unhealthy = layersOf(task).find((l) => f.infra[l]);
   if (unhealthy) return infraWait(f, unhealthy, id, "Its health check fails");
   // backoff
   if ("notBefore" in task && task.notBefore && task.notBefore > f.now) {
@@ -963,7 +980,7 @@ export function queuedHold(task: Task | TaskSpec, facts: Facts): Wait | "harness
     const ref = refs.pool("workspace", f.item.repo);
     return { kind: "pod", ref, since: since(f, "pod", ref), detail: { pool: "workspace", ...(f.pods.unhealthy ? { unhealthy: f.pods.unhealthy } : {}), ...(f.pods.volumes ? { volumes: f.pods.volumes } : {}) } };
   }
-  if (HARNESS_KINDS.includes(task.kind)) return "harness";
+  if (harnessTask(task)) return "harness";
   return runnerWait(task, f, id);
 }
 
@@ -1110,6 +1127,12 @@ export function causeHolds(question: Question, facts: Facts): boolean {
         case "pin-off-default": return (f.links?.offDefault ?? []).some((p) => `${p.upstream}@${p.commit}` === c.detail);
         // Until a later review, which reads the files again (next() asks once more when it too left some unread).
         case "uncovered": return f.kind === "pr" && f.review.lastReviewTaskId === c.taskId;
+        // While that review's reading stands: a person's answer takes the approval off the rule, which ends it.
+        case "change-type": return f.kind === "pr" && f.row.approved?.login === AUTO_RULE && f.review.changeType?.state === "flagged" && f.review.changeType.taskId === c.taskId;
+        // Until a person's answer takes over the approval (src/commands/apply.ts keepApproval), or no part stops the merge any more.
+        case "auto-stop": return f.row.approved?.login === AUTO_RULE && stopParts(f.row.parts).length > 0;
+        // Until each regression it names, or found since, is fixed, dropped or accepted (src/commands/apply.ts), or a person's approval goes.
+        case "regression": return personApproved(f.row) && regressionParts(f.row.parts).length > 0;
         // Until a person's merge, new work or answer ends the record (src/commands/apply.ts), or the merge approval goes.
         case "dropped-work": return !!f.row.droppedWork?.length && f.row.approved !== null;
         // Until none of the reviews the takeover read holds the PR any more: approved, dismissed, or overruled by the reviewer's
@@ -1295,7 +1318,7 @@ function holdNext(f: Facts): Next | null {
  * The relations a PR on its way to a merge waits on (LinkFacts.waitsOn), first match: an item closed without a merge asks the
  * PR's maintainers for a decision (only a person can say what replaces it); a chain of waits that comes back to the PR asks
  * them which link to drop, on the first PR of the chain by repo and number (LinkFacts.cycle.asks), while the others wait on
- * their links; an open item is waited on until it merges or closes; a merged PR the current head pins a commit or branch of
+ * their links; an open item is waited on until it merges or closes; a merged PR the current head pins a branch of
  * is repinned to its merge commit by an autorepin (design 7.1), once per upstream: after it, the head no longer pins that PR
  * (the link goes at the next read), or the pin stays as it is and the normal flow goes on. An item the mirror does not have
  * holds nothing. Then every pin the head changes on a tracked repo must be on one of that repo's integration branches (its
@@ -1343,7 +1366,9 @@ function linkNext(f: PrFacts): Next | null {
     const hidden = f.links?.hidden?.includes(first.item.repo) ? { hidden: true as const } : {};
     return wait({ kind: "item", ref, since: since(f, "item", ref), detail: { item: first.item, why: "upstream-pr", ...hidden } }, [], `${ref} is open: ${how}`);
   }
-  const repin = links.find((l) => l.state === "merged" && l.source === "manifest" && l.atHead && !l.repinRan);
+  // A pin on a commit is left to the default-branch rules below: a merge commit brings it onto the default branch, and the
+  // landing-queue car repins once for all its members; a squash or rebase merge leaves it off, and it is repinned there.
+  const repin = links.find((l) => l.state === "merged" && l.source === "manifest" && l.atHead && !l.repinRan && !(l.pin !== null && /^[0-9a-f]{40}$/.test(l.pin)));
   if (repin) {
     const spec: TaskSpec = {
       item: f.item, kind: "do", scope: "push", pushes: pushesOf("do", "push"), instruction: autoRepinText(repin.item),
@@ -1695,6 +1720,69 @@ function planAsk(f: IssueFacts, plan: NonNullable<IssueFacts["plan"]>): Ask {
     recommendation: [approved ? merge : implement],
     options: [...(approved ? both.reverse() : both), { label: "Backlog", commands: [{ word: "backlog" }] }, { label: "Close", commands: [{ word: "close" }] }],
     cause: { kind: "recommendation", head: null, taskId: f.review?.taskId ?? null, plan: plan.taskId },
+  };
+}
+
+/** The parts that stop the automatic rule's merge: found with a stop (Part.stop), and neither fixed nor dropped. */
+const stopParts = (parts: readonly Part[]): Part[] => parts.filter((p) => p.stop !== undefined && (p.state === "listed" || p.state === "planned"));
+
+function stopWord(s: NonNullable<Part["stop"]>): string {
+  switch (s) {
+    case "regression": return "regression";
+    case "breaking-api": return "undeclared breaking API change";
+    case "pr-text": return "title or description does not match the code";
+    case "unsure": return "possible regression";
+  }
+}
+
+const stopList = (parts: readonly Part[]): string => parts.map((p) => `part ${p.n} ${p.title} (${stopWord(p.stop!)})`).join("; ");
+
+/**
+ * A person decides a rule-approved PR whose review found parts that stop the rule's merge (Part.stop): fix them first and merge
+ * (recommended), merge as is (they stay listed and are filed at the merge), ask the author when the title or description does
+ * not match the code, or close it. Any answer but the author's ask approves in the person's name, which ends the question.
+ */
+function autoStopAsk(f: PrFacts, stopped: readonly Part[]): Ask {
+  const merge: Command = { word: "merge", fullReview: false };
+  const fixFirst: Command[] = [{ word: "fix", parts: stopped.map((p) => p.n) }, merge];
+  const text = stopped.filter((p) => p.stop === "pr-text");
+  const words = `The title or description of this pull request does not match its code: ${text.map((p) => p.title).join("; ")}. Could you correct them?`;
+  return {
+    kind: "decision",
+    text: `The automatic merge rule approved this pull request, but its review found ${stopList(stopped)}; the rule does not merge it without a person. Fix first?`,
+    recommendation: fixFirst,
+    options: [
+      { label: "Fix first, then merge", commands: fixFirst },
+      { label: "Merge as is", commands: [merge] },
+      ...(text.length ? [{ label: "Ask the author", commands: [{ word: "ask-author", words } as Command] }] : []),
+      { label: "Close", commands: [{ word: "close" }] },
+    ],
+    cause: { kind: "decision", head: f.github.head, taskId: stopped[0]!.taskId ?? null, rule: "auto-stop" },
+  };
+}
+
+const personApproved = (row: ItemRow): boolean => row.approved !== null && row.approved.login !== AUTO_RULE;
+
+/** The regressions that stop the merge of a PR a person approved: found with stop `regression`, neither fixed, dropped nor accepted. */
+const regressionParts = (parts: readonly Part[]): Part[] => parts.filter((p) => p.stop === "regression" && !p.accepted && (p.state === "listed" || p.state === "planned"));
+
+/**
+ * A person decides a PR a person approved whose review found regressions (Part.stop) still listed: fix them first and merge
+ * (recommended), merge as is, which accepts them (Part.accepted) so the question does not come back for them, or close it.
+ */
+function regressionAsk(f: PrFacts, parts: readonly Part[]): Ask {
+  const merge: Command = { word: "merge", fullReview: false };
+  const fixFirst: Command[] = [{ word: "fix", parts: parts.map((p) => p.n) }, merge];
+  return {
+    kind: "decision",
+    text: `This pull request is approved for merge, but its review found ${stopList(parts)}; AutoCraft does not merge a known regression until a person decides. Fix first?`,
+    recommendation: fixFirst,
+    options: [
+      { label: "Fix first, then merge", commands: fixFirst },
+      { label: "Merge as is", commands: [merge] },
+      { label: "Close", commands: [{ word: "close" }] },
+    ],
+    cause: { kind: "decision", head: f.github.head, taskId: parts[0]!.taskId ?? null, rule: "regression" },
   };
 }
 

@@ -4,7 +4,7 @@ import type { Db } from "../db/index.ts";
 import { AUTO_RULE, askedByPerson, itemId, proposalOf, startedByPerson, triesKey, WEIGHT_AUTO, WEIGHT_DEFAULT } from "./contract.ts";
 import { t } from "../i18n/index.ts";
 import type { Ask, By, Carry, Cause, DroppedWork, Event, EventKind, EventLine, Facts, ItemEvent, ItemKey, ItemKind, ItemRow, Next, Part, Question, RecheckEvent, RecheckKey, Reduced, State, Tries, UpdateFirst, Via, Wait } from "./contract.ts";
-import { askedBy, DIFF_UNREAD_MAX, HARNESS_KINDS, INFRA_LAYERS, isIssueReview, WORK_TRIES_MAX, type CancelledEnd, type CannotBlock, type FailedEnd, type FaultEnd, type InfraEnd, type RetryDecision, type RunEnd, type StoppedEnd, type Task, type TaskResult, type TaskSpec, type TaskState, type TaskTrigger, type UnreadEnd, type SourceSizeEnd, type CloneIncompleteEnd, type PackagesMissingEnd } from "../task/contract.ts";
+import { askedBy, DIFF_UNREAD_MAX, harnessTask, INFRA_LAYERS, isIssueReview, WORK_TRIES_MAX, type CancelledEnd, type CannotBlock, type FailedEnd, type FaultEnd, type InfraEnd, type RetryDecision, type RunEnd, type StoppedEnd, type Task, type TaskResult, type TaskSpec, type TaskState, type TaskTrigger, type UnreadEnd, type SourceSizeEnd, type CloneIncompleteEnd, type PackagesMissingEnd } from "../task/contract.ts";
 import type { Effect } from "../effects/contract.ts";
 import * as itemData from "../data/item/index.ts";
 import * as taskData from "../data/task/index.ts";
@@ -1490,7 +1490,7 @@ function retry(it: Intent, task: Task, end: FailedEnd | InfraEnd | StoppedEnd | 
     case "retry-now":
       // A harness kind's try gives the same answer again at the same head (a conflicting update conflicts again), so its
       // failure ends the task as a counted try and next() picks what follows: check 13 starts `conflict` (design 5.2).
-      if (work && HARNESS_KINDS.includes(task.kind)) {
+      if (work && harnessTask(task)) {
         it.moves.push({ id: task.id, from: LIVE, patch: failedTry() });
         break;
       }
@@ -1569,9 +1569,12 @@ function fixedBy(task: Task, result: TaskResult): Set<number> {
  * full review's recommendation (`rec`) names for fixing (`fix <n…>`, or `fix-up` for every finding and listed part), and a
  * pre-merge review's non-blocking findings in files the PR changes (`Finding.inPr`, not placement findings), which check 12 makes
  * in one fix-up before the merge: those that do not block are `recommended`. The rest are listed, and filed at the merge.
+ * On an item the automatic merge rule approved, a part with a stop (Part.stop) is only listed, whatever blocks or recommends it:
+ * nothing is fixed before a person answers the question next() asks about it.
  */
 function addFindings(row: ItemRow, task: Task, result: TaskResult, rec?: TaskResult["recommendation"]): void {
   const approved = row.goal === "merge" && row.approved !== null;
+  const held = (p: Pick<Part, "stop">): boolean => approved && row.approved?.login === AUTO_RULE && p.stop !== undefined;
   // A person's fix-up sent before anything was listed, with no merge approval: the full review's findings are theirs to fix. An
   // approved item plans only the blocking and recommended ones; the rest are follow-ups (owner, 11-26).
   const fixUp = !approved && row.kind === "pr" && row.afterReview === "fix-up" && task.kind === "review" && task.scope === "full";
@@ -1581,7 +1584,7 @@ function addFindings(row: ItemRow, task: Task, result: TaskResult, rec?: TaskRes
   const plan = (p: Part): Part => (fixUp ? { ...p, state: "planned" } : { ...p, state: "planned", ...(!p.blocking && { recommended: true as const }) });
   const before = new Set(row.parts.map((p) => p.n));
   if (fixUp) row.parts = row.parts.map((p) => (p.state === "listed" && !p.placement ? plan(p) : p));
-  else if (fixes.length) row.parts = row.parts.map((p) => (p.state === "listed" && recommends(p.n) ? plan(p) : p));
+  else if (fixes.length) row.parts = row.parts.map((p) => (p.state === "listed" && recommends(p.n) && !held(p) ? plan(p) : p));
   if (!result.findings?.length) return;
   const known = new Set(row.parts.filter((p) => p.state !== "dropped").map((p) => `${p.title}\u0000${p.file ?? ""}\u0000${p.line ?? ""}`));
   const taken = new Set(before);
@@ -1595,10 +1598,10 @@ function addFindings(row: ItemRow, task: Task, result: TaskResult, rec?: TaskRes
     const said = f.n ?? Math.max(0, ...before) + 1 + i;
     const n = taken.has(said) ? free() : said;
     taken.add(n);
-    const part: Part = { n, title: f.title, detail: f.detail, source: "review", blocking: f.blocking, ...(f.class && { class: f.class }), file: f.file, line: f.line, ...(f.placement && { placement: f.placement }), ...(f.severity && { severity: f.severity }), taskId: task.id, state: "listed" };
+    const part: Part = { n, title: f.title, detail: f.detail, source: "review", blocking: f.blocking, ...(f.class && { class: f.class }), file: f.file, line: f.line, ...(f.placement && { placement: f.placement }), ...(f.severity && { severity: f.severity }), ...(f.stop && { stop: f.stop }), taskId: task.id, state: "listed" };
     // Code that belongs upstream is a follow-up, whatever the recommendation says: moving it is not a change to this PR.
     const inPr = approved && task.kind === "review" && task.scope === "pre-merge" && f.inPr === true;
-    added.push((approved && f.blocking) || ((fixUp || (approved && (recommends(said) || inPr))) && !f.placement) ? plan(part) : part);
+    added.push(!held(part) && ((approved && f.blocking) || ((fixUp || (approved && (recommends(said) || inPr))) && !f.placement)) ? plan(part) : part);
   });
   if (added.length) row.parts = [...row.parts, ...added];
 }
