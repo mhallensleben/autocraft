@@ -46,7 +46,7 @@ describe("app identity on a tenant", () => {
   test("gh children are pointed at the tenant", () => {
     onTenant();
     assert.equal(appChildEnv(token, { PATH: "/usr/bin" }).GH_HOST, TENANT);
-    delete process.env.AUTOCRAFT_GITHUB_HOST;
+    process.env.AUTOCRAFT_GITHUB_HOST = "github.com";
     assert.equal(appChildEnv(token, { PATH: "/usr/bin" }).GH_HOST, undefined);
   });
 
@@ -76,7 +76,7 @@ describe("links on a tenant", () => {
     onTenant();
     assert.ok(!sensitiveReasons(docs(`https://${TENANT}/acme/widgets`), "acme").includes(EXTERNAL_LINK_REASON));
     assert.ok(sensitiveReasons(docs("https://github.com/acme/widgets"), "acme").includes(EXTERNAL_LINK_REASON));
-    delete process.env.AUTOCRAFT_GITHUB_HOST;
+    process.env.AUTOCRAFT_GITHUB_HOST = "github.com";
     assert.ok(!sensitiveReasons(docs("https://github.com/acme/widgets"), "acme").includes(EXTERNAL_LINK_REASON));
   });
 });
