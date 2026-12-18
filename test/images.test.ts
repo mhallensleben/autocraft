@@ -1,11 +1,11 @@
 // The image proxy (GET /img), with a fake upstream in place of fetch.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { addLogin } from "../src/access.ts";
 import { loadConfig } from "../src/dash/server/config.ts";
-import { allowedImage, ImageProxy, MAX_IMAGE_BYTES, imageTokenSource, mayViewImage } from "../src/dash/server/images.ts";
+import { ImageProxy, MAX_IMAGE_BYTES, imageTokenSource } from "../src/dash/server/images.ts";
 import { SESSION_COOKIE, startServer } from "../src/dash/server/index.ts";
 import { FakeProvider } from "../src/dash/server/provider.ts";
 import { SCRATCH } from "./scratch.ts";
@@ -109,46 +109,14 @@ describe("GET /img", () => {
     assert.equal(calls.length, 0);
   });
 
-  test("a tenant's attachment is not stored by the browser, which would serve it past sign-out and the visibility check", async () => {
+  test("a tenant's attachment is not served, whoever asks: its URL does not say which repo it belongs to", async () => {
     process.env.AUTOCRAFT_GITHUB_HOST = "octocorp.ghe.com";
     try {
-      const u = ASSET.replace("github.com", "octocorp.ghe.com");
-      upstream.set(u, {});
-      const r = await img(u);
-      assert.equal(r.status, 200);
-      assert.match(r.headers.get("cache-control") ?? "", /no-store/);
-    } finally {
-      delete process.env.AUTOCRAFT_GITHUB_HOST;
-    }
-  });
-
-  test("a tenant's attachment is asked for again once access to it may have been withdrawn, while a github.com one stays cached", async () => {
-    const cacheDir = join(dir, "img-age");
-    const proxy = new ImageProxy({ fetch: fakeFetch, token: async () => TOKEN, cacheDir, repos });
-    const hourAgo = new Date(Date.now() - 3_600_000);
-    try {
-      for (const [host, later] of [["octocorp.ghe.com", 404], ["github.com", 200]] as const) {
-        process.env.AUTOCRAFT_GITHUB_HOST = host;
-        const u = ASSET.replace("github.com", host);
+      for (const u of [ASSET.replace("github.com", "octocorp.ghe.com"), ASSET]) {
         upstream.set(u, {});
-        assert.equal((await proxy.get(u)).status, 200);
-        upstream.delete(u);
-        assert.equal((await proxy.get(u)).status, 200, "a fresh copy saves the fetch");
-        for (const f of readdirSync(cacheDir)) utimesSync(join(cacheDir, f), hourAgo, hourAgo);
-        assert.equal((await proxy.get(u)).status, later, host);
+        assert.equal((await img(u)).status, 404, u);
       }
-    } finally {
-      delete process.env.AUTOCRAFT_GITHUB_HOST;
-    }
-  });
-
-  test("a tenant's attachment that several repos mention is only for a viewer who may read all of them", () => {
-    const may = (host: string, ...visible: string[]) => mayViewImage(allowedImage(ASSET.replace("github.com", host))!, ["secret", "open"], new Set(visible));
-    assert.equal(may("github.com", "open"), true);
-    process.env.AUTOCRAFT_GITHUB_HOST = "octocorp.ghe.com";
-    try {
-      assert.equal(may("octocorp.ghe.com", "open"), false);
-      assert.equal(may("octocorp.ghe.com", "open", "secret"), true);
+      assert.equal(calls.length, 0);
     } finally {
       delete process.env.AUTOCRAFT_GITHUB_HOST;
     }

@@ -3,10 +3,10 @@
 // hosts and path shapes in `allowedImage` are fetched, and only URLs that occur
 // in mirrored text of tracked repos (the `repos` lookup, see image-index.ts);
 // redirects are followed by hand and re-checked; the bot's token goes only to
-// the GitHub host. Upstream fetches are limited to a few at a time, 5 MB each.
+// github.com. Upstream fetches are limited to a few at a time, 5 MB each.
 import { knownOwner } from "../../owners.ts";
 import { readToken } from "../../github/read.ts";
-import { githubHost, onDotcom } from "../../github/host.ts";
+import { onDotcom } from "../../github/host.ts";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -23,14 +23,13 @@ const MAX_REDIRECTS = 3;
 const TIMEOUT_MS = 15_000;
 const TOKEN_TTL_MS = 60_000;
 const CACHE_TTL_MS = 7 * 86_400_000;
-// A tenant's attachment is read again after this long, so a copy does not outlive access that was withdrawn on GitHub by more.
-const TENANT_CACHE_TTL_MS = 10 * 60_000;
 const CACHE_MAX_BYTES = 512 * 1024 * 1024;
 
 // The web renderer (web/src/ui/molecules/Markdown.tsx) keeps a copy of these rules to
-// decide which images to send through the proxy.
+// decide which images to send through the proxy. A GitHub Enterprise Cloud tenant's attachments are not served: they are never public, and
+// their URL does not say which repo they belong to, so the proxy cannot tell who may see one. They show as links, which the tenant checks.
 const sources = (): { host: string; path: RegExp; token?: boolean }[] => [
-  { host: githubHost(), path: /^\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, token: true },
+  ...(onDotcom() ? [{ host: "github.com", path: /^\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, token: true }] : []),
   { host: "private-user-images.githubusercontent.com", path: /^\/./ },
   { host: "user-images.githubusercontent.com", path: /^\/./ },
   { host: "raw.githubusercontent.com", path: /^\/storytold\/./ },
@@ -63,22 +62,6 @@ function check(raw: string, list: { host: string; path: RegExp }[]): URL | null 
 export const allowedImage = (raw: string): URL | null => check(raw, sources());
 const allowedRedirect = (raw: string): URL | null => check(raw, [...sources(), ...REDIRECT_ONLY]);
 const needsToken = (u: URL) => sources().some((s) => s.token && s.host === u.hostname);
-/** Whether the image is an attachment on a tenant, which is never public. */
-const tenantAttachment = (u: URL): boolean => !onDotcom() && needsToken(u);
-/**
- * Whether a viewer who may read the repos `visible` may see the image, whose URL occurs in the text of `repos`. A mention does not say
- * which repo an attachment belongs to, so a tenant's is shown only to a viewer who may read all of them.
- */
-export const mayViewImage = (u: URL, repos: readonly string[], visible: ReadonlySet<string>): boolean =>
-  tenantAttachment(u) ? repos.every((r) => visible.has(r)) : repos.some((r) => visible.has(r));
-/**
- * The Cache-Control of a served image. A tenant's attachments are never public, so the browser does not store them: a copy would
- * outlive the session and the visibility check. The proxy's disk cache saves the upstream fetch for a short time (TENANT_CACHE_TTL_MS).
- */
-export const imageCacheControl = (raw: string): string => {
-  const u = allowedImage(raw);
-  return u && tenantAttachment(u) ? "private, no-store" : "private, max-age=86400";
-};
 
 // Served types, by magic bytes. SVG is never served: it is a document that
 // can carry script, and GitHub bodies rarely use it.
@@ -200,7 +183,7 @@ export class ImageProxy {
   async #load(url: URL, allow: () => boolean): Promise<ImageResult> {
     const file = this.#cacheDir ? join(this.#cacheDir, createHash("sha256").update(url.href).digest("hex")) : null;
     if (file) {
-      const hit = await this.#readCache(file, tenantAttachment(url) ? TENANT_CACHE_TTL_MS : CACHE_TTL_MS);
+      const hit = await this.#readCache(file);
       if (hit) return hit;
     }
     if (!allow()) return { status: 429, error: "too many image requests; wait a minute" };
@@ -267,13 +250,10 @@ export class ImageProxy {
     }
   }
 
-  async #readCache(file: string, ttlMs: number): Promise<ImageResult | null> {
+  async #readCache(file: string): Promise<ImageResult | null> {
     try {
       const s = await stat(file);
-      if (Date.now() - s.mtimeMs > ttlMs) {
-        await unlink(file);
-        return null;
-      }
+      if (Date.now() - s.mtimeMs > CACHE_TTL_MS) return null;
       const data = await readFile(file);
       const type = sniff(data);
       return type ? { status: 200, type, data } : null;

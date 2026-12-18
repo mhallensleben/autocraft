@@ -12,9 +12,10 @@
 import { githubWeb } from "../lib/links.ts";
 
 // Images the server's proxy (GET /img, src/dash/server/images.ts) fetches:
-// the same hosts and path shapes. Anything else stays a link.
+// the same hosts and path shapes. Anything else stays a link, a GitHub Enterprise Cloud
+// tenant's attachments included.
 const proxied = (): [string, RegExp][] => [
-  [new URL(githubWeb()).hostname, /^\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i],
+  ...(githubWeb() === "https://github.com" ? [["github.com", /^\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i] as [string, RegExp]] : []),
   ["private-user-images.githubusercontent.com", /^\/./],
   ["user-images.githubusercontent.com", /^\/./],
   ["raw.githubusercontent.com", /^\/storytold\/./],
