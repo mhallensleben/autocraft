@@ -18,6 +18,7 @@ import { launcherPass, LauncherState, MAX_RESTARTS } from "../src/build/launcher
 import { computeChecks } from "../src/health-checks.ts";
 import { BUILD_CLASSES, DEFAULT_SETTINGS, groupsOf, PENDING_LIMIT_MS, PREFER_WORKERS, preferWorkers, kubeCapabilities, parseSettings, quantity, stepPod, taskLimits, taskRequest, type Prepared, missingNamesOf, PACKAGES_CHECK, parsePackagesMissing } from "../src/build/pods.ts";
 import { claim, createTask, getTask, sourceRefusalOf, warmKeyOf } from "../src/build/tasks.ts";
+import { resetAdoptedGithubHost } from "../src/github/host.ts";
 import { podPhase } from "../src/worker/pod.ts";
 import { clearBuildSize, setBuildSize, setWarmTarget } from "../src/build/sizing.ts";
 import { stepLines } from "../src/autoci/report.ts";
@@ -1569,6 +1570,54 @@ async function podPhases(root: string, key: string, url: string) {
   const rc = await podPhase("source", env, noGithub);
   return { work, rc, message: readFileSync(message, "utf8") };
 }
+
+test("on a GitHub tenant a build goes on only when its source pod worked against the tenant; an older image's fails before a step runs", async () => {
+  const s = await cloneSetup("tenant-host", { inner: "internal" });
+  process.env.AUTOCRAFT_GITHUB_HOST = "octocorp.ghe.com";
+  try {
+    const src = join(s.root, "src");
+    mkdirSync(src, { recursive: true });
+    gitIn(src, "init", "-q");
+    writeFileSync(join(src, "a.txt"), "inside\n");
+    gitIn(src, "add", "-A");
+    gitIn(src, "commit", "-qm", "c");
+    const head = gitIn(src, "rev-parse", "HEAD");
+    gitIn(s.root, "clone", "-q", "--bare", src, join(s.fixups, "inner"));
+    const w = await startWorkerServer({ db: s.d, listen: "127.0.0.1:0" });
+    try {
+      for (const image of ["current", "older"]) {
+        mkdirSync(join(s.root, image), { recursive: true });
+        const id = await s.task("inner", head);
+        await s.run();
+        const taskPod = s.k.only(id);
+        const phases = await podPhases(join(s.root, image), envOf(taskPod.spec.containers[0]).AUTOCRAFT_POD_KEY!, w.url);
+        resetAdoptedGithubHost();
+        assert.equal(phases.rc, 0, phases.message);
+        s.k.end(taskPod);
+        await s.run();
+        // An older image's report is the same without the host.
+        const { githubHost: _, ...older } = JSON.parse(phases.message) as Record<string, unknown>;
+        s.k.end(s.k.only(id), { source: { exitCode: 0, message: image === "current" ? phases.message : JSON.stringify(older) } });
+        await s.run();
+        const t = (await getTask(s.d, id))!;
+        if (image === "current") {
+          assert.equal(t.state, "running");
+          assert.ok(s.k.only(id).spec.containers.some((c: { name: string }) => c.name === "step-0"));
+        } else {
+          assert.equal(t.state, "failed");
+          assert.deepEqual(t.results, []);
+          assert.match(t.summary ?? "", /autocraft:test.*octocorp\.ghe\.com/);
+        }
+      }
+    } finally {
+      await w.close();
+    }
+  } finally {
+    delete process.env.AUTOCRAFT_GITHUB_HOST;
+    resetAdoptedGithubHost();
+    await s.close();
+  }
+});
 
 test("a task of an internal repo gets its source from AutoCraft's clone, never from GitHub, and runs its first step", async () => {
   const s = await cloneSetup("clone-source", { inner: "internal" });

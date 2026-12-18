@@ -228,7 +228,7 @@ export async function cloneTask(db: Db, id: number): Promise<number> {
  * worker reads the source from AutoCraft's clone with its key (src/build/clone-source.ts) instead of downloading `sourceUrl`,
  * which is still sent for a worker of an earlier release.
  */
-export type ClaimedTask = { id: number; repo: string; headSha: string; baseSha: string | null; requires: Requires; plan: TaskStep[]; sourceUrl: string; source?: "clone"; sourceMaxBytes: number; sourceSetting: string; owners: Record<string, string>; gateConfig: GateConfig; patch?: string; warm?: Warm };
+export type ClaimedTask = { id: number; repo: string; headSha: string; baseSha: string | null; requires: Requires; plan: TaskStep[]; sourceUrl: string; source?: "clone"; sourceMaxBytes: number; sourceSetting: string; owners: Record<string, string>; githubHost?: string; gateConfig: GateConfig; patch?: string; warm?: Warm };
 export type ClaimResult = { tasks: ClaimedTask[]; cancel: number[] };
 
 /**

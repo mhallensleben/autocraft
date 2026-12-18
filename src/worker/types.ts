@@ -11,6 +11,8 @@ export type Capabilities = {
   toolchains: string[];
   /** The worker holds the warm-snapshot signing key, so it takes no task that runs PR code. */
   warmSigner?: boolean;
+  /** The worker works against the GitHub host its task names (ClaimedTask.githubHost); absent from an earlier release, which always reads github.com. */
+  taskHost?: boolean;
 };
 
 export type Requires = Partial<Pick<Capabilities, "os" | "arch" | "display" | "gpu">> & {

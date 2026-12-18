@@ -32,7 +32,7 @@ import { readToolchain, toolchainRefusal, type BuiltWith } from "../warm/toolcha
 import { checkServiceUrl } from "./config.ts";
 import { WorkerApi } from "./client.ts";
 import { slugIn } from "../owners.ts";
-import { adoptGithubHost } from "../github/host.ts";
+import { adoptGithubHost, githubHostField } from "../github/host.ts";
 import { gateInputs } from "./environment.ts";
 import { collectArtifacts, contentTypeOf } from "./executor.ts";
 import { checkoutRefs, checkoutsLine, resolveGate } from "./gate.ts";
@@ -182,7 +182,7 @@ async function sourceStage(e: PodEnv): Promise<number> {
     if (err) return fail(err);
   }
   const config = gateConfigOf(t.gateConfig);
-  const out = { ok: true, env: {} as Record<string, string>, mounts: [] as { sub: string; target: string }[], packages: [] as string[], checkouts: checkoutRefs(null, config.checkouts), cacheVersion: null as string | null, warmCommand: null as string | null, cargoLock: cargoLockOf(src) };
+  const out = { ok: true, env: {} as Record<string, string>, mounts: [] as { sub: string; target: string }[], packages: [] as string[], checkouts: checkoutRefs(null, config.checkouts), cacheVersion: null as string | null, warmCommand: null as string | null, cargoLock: cargoLockOf(src), ...githubHostField() };
   try {
     const gate = t.baseSha ? await resolveGate(t.repo, t.baseSha, slugOf, config, e.fetchImpl) : null;
     if (!t.baseSha || !gate) e.log(`${!t.baseSha ? "no base commit for this task" : config.workflow === null ? "no gate workflow is configured" : "no CI gate for this repo at the base commit"}; the steps run in the toolchain image as it is`);
