@@ -5,12 +5,14 @@ import { GithubHostError, adoptGithubHost, applyGithubHost, githubApi, parseGith
 import { appChildEnv, identityGitArgs } from "../src/github/install-token.ts";
 import { githubUserId } from "../src/github/users.ts";
 import { refsIn } from "../src/commands/read.ts";
+import { readPrs } from "../web/src/lib/pastedPrs.ts";
+import { setGithubHost } from "../web/src/lib/links.ts";
 import { parseRefs } from "../src/discord/refs.ts";
 import { EXTERNAL_LINK_REASON, sensitiveReasons } from "../src/core/sensitive.ts";
 
 const TENANT = "octocorp.ghe.com";
 const onTenant = (): void => { process.env.AUTOCRAFT_GITHUB_HOST = TENANT; };
-afterEach(() => { delete process.env.AUTOCRAFT_GITHUB_HOST; resetAdoptedGithubHost(); });
+afterEach(() => { delete process.env.AUTOCRAFT_GITHUB_HOST; resetAdoptedGithubHost(); setGithubHost(undefined); });
 
 describe("GitHub host setting", () => {
   test("takes a ghe.com tenant however it is written and refuses every other host", () => {
@@ -91,11 +93,20 @@ describe("links on a tenant", () => {
     assert.ok(!prUrlPattern().test("https://github.com/acme/widgets/pull/3"));
   });
 
-  test("a command's links are read on the host itself, not on one whose name ends in it", () => {
-    for (const [host, lookalike] of [[TENANT, `not${TENANT}`], ["github.com", "notgithub.com"]] as const) {
+  test("a command's and a pasted link is read on the host itself, not in a longer host name or another URL's path or query", () => {
+    const owner = (): string => "acme";
+    for (const host of [TENANT, "github.com"]) {
       process.env.AUTOCRAFT_GITHUB_HOST = host;
-      assert.equal(refsIn(`merge https://${host}/acme/widgets/pull/12`).length, 1);
-      assert.deepEqual(refsIn(`merge https://${lookalike}/acme/widgets/pull/12`), []);
+      setGithubHost(host);
+      const page = `${host}/acme/widgets/pull/12`;
+      for (const own of [`https://${page}`, page, `(https://${page})`]) {
+        assert.equal(refsIn(`merge ${own}`).length, 1, own);
+        assert.equal(readPrs(own, ["widgets"], owner).prs.length, 1, own);
+      }
+      for (const other of [`https://not${page}`, `https://outside.example/${page}`, `https://outside.example/?u=${page}`]) {
+        assert.deepEqual(refsIn(`merge ${other}`), [], other);
+        assert.deepEqual(readPrs(other, ["widgets"], owner).prs, [], other);
+      }
     }
     assert.equal(refsIn("merge https://www.github.com/acme/widgets/pull/12").length, 1);
   });

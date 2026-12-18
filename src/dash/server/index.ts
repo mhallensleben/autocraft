@@ -20,7 +20,7 @@ import { ImageIndex } from "./image-index.ts";
 import { visibleTo } from "../api/visible.ts";
 import { t } from "../../i18n/index.ts";
 import { ITEMS_MAX } from "../api/v2/request.ts";
-import { allowedImage, ImageProxy, imageTokenSource, registerImageRepos } from "./images.ts";
+import { allowedImage, imageCacheControl, ImageProxy, imageTokenSource, registerImageRepos } from "./images.ts";
 import { TokenBucket } from "./limits.ts";
 import { dbReady, serveHealth } from "../../health.ts";
 import { serveChecks } from "../../health-checks.ts";
@@ -1225,7 +1225,7 @@ export async function createApp(opts: AppOptions & { routes: Route[] }) {
       res.writeHead(r.status, secure({ "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...retry }, "default-src 'none'"));
       return void res.end(r.error ?? "");
     }
-    return sendFile(res, r.type!, "private, max-age=86400", "default-src 'none'", r.data!);
+    return sendFile(res, r.type!, imageCacheControl(raw), "default-src 'none'", r.data!);
   }
 
   function sendFile(res: ServerResponse, type: string, cache: string, csp: string, data: Buffer): void {

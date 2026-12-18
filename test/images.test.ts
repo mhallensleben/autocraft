@@ -109,6 +109,19 @@ describe("GET /img", () => {
     assert.equal(calls.length, 0);
   });
 
+  test("a tenant's attachment is not stored by the browser, which would serve it past sign-out and the visibility check", async () => {
+    process.env.AUTOCRAFT_GITHUB_HOST = "octocorp.ghe.com";
+    try {
+      const u = ASSET.replace("github.com", "octocorp.ghe.com");
+      upstream.set(u, {});
+      const r = await img(u);
+      assert.equal(r.status, 200);
+      assert.match(r.headers.get("cache-control") ?? "", /no-store/);
+    } finally {
+      delete process.env.AUTOCRAFT_GITHUB_HOST;
+    }
+  });
+
   test("other hosts, path shapes and schemes are 404 without a fetch", async () => {
     const refused = [
       "https://example.com/a.png",

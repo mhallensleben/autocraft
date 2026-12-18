@@ -6,7 +6,7 @@
 // the GitHub host. Upstream fetches are limited to a few at a time, 5 MB each.
 import { knownOwner } from "../../owners.ts";
 import { readToken } from "../../github/read.ts";
-import { githubHost } from "../../github/host.ts";
+import { githubHost, onDotcom } from "../../github/host.ts";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -61,6 +61,14 @@ function check(raw: string, list: { host: string; path: RegExp }[]): URL | null 
 export const allowedImage = (raw: string): URL | null => check(raw, sources());
 const allowedRedirect = (raw: string): URL | null => check(raw, [...sources(), ...REDIRECT_ONLY]);
 const needsToken = (u: URL) => sources().some((s) => s.token && s.host === u.hostname);
+/**
+ * The Cache-Control of a served image. A tenant's attachments are never public, so the browser does not store them: a copy would
+ * outlive the session and the visibility check. The proxy's disk cache still saves the upstream fetch.
+ */
+export const imageCacheControl = (raw: string): string => {
+  const u = allowedImage(raw);
+  return !onDotcom() && u && needsToken(u) ? "private, no-store" : "private, max-age=86400";
+};
 
 // Served types, by magic bytes. SVG is never served: it is a document that
 // can carry script, and GitHub bodies rarely use it.
