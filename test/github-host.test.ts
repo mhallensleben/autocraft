@@ -3,6 +3,8 @@ import { spawnSync } from "node:child_process";
 import { afterEach, describe, test } from "node:test";
 import { GithubHostError, adoptGithubHost, applyGithubHost, githubApi, parseGithubHost, prUrlPattern, resetAdoptedGithubHost } from "../src/github/host.ts";
 import { appChildEnv, identityGitArgs } from "../src/github/install-token.ts";
+import { githubUserId } from "../src/github/users.ts";
+import { refsIn } from "../src/commands/read.ts";
 import { parseRefs } from "../src/discord/refs.ts";
 import { EXTERNAL_LINK_REASON, sensitiveReasons } from "../src/core/sensitive.ts";
 
@@ -60,6 +62,24 @@ describe("app identity on a tenant", () => {
   });
 });
 
+describe("user lookup", () => {
+  test("carries the read identity's token on a tenant, fails without one, and stays anonymous on github.com", async (t) => {
+    const sent: (string | null)[] = [];
+    t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers).get("authorization"));
+      return Response.json({ id: 7 });
+    });
+    onTenant();
+    assert.equal(await githubUserId("jane", undefined, async () => "tenant-token"), 7);
+    assert.match(sent.pop() ?? "", /tenant-token/);
+    await assert.rejects(githubUserId("jane", undefined, async () => null));
+    assert.equal(sent.length, 0);
+    process.env.AUTOCRAFT_GITHUB_HOST = "github.com";
+    assert.equal(await githubUserId("jane", undefined, async () => "tenant-token"), 7);
+    assert.deepEqual(sent, [null]);
+  });
+});
+
 describe("links on a tenant", () => {
   const repos = [{ owner: "acme", name: "widgets" }];
 
@@ -69,6 +89,15 @@ describe("links on a tenant", () => {
     assert.deepEqual(parseRefs("see https://github.com/acme/widgets/pull/12", repos), []);
     assert.ok(prUrlPattern().test(`https://${TENANT}/acme/widgets/pull/3`));
     assert.ok(!prUrlPattern().test("https://github.com/acme/widgets/pull/3"));
+  });
+
+  test("a command's links are read on the host itself, not on one whose name ends in it", () => {
+    for (const [host, lookalike] of [[TENANT, `not${TENANT}`], ["github.com", "notgithub.com"]] as const) {
+      process.env.AUTOCRAFT_GITHUB_HOST = host;
+      assert.equal(refsIn(`merge https://${host}/acme/widgets/pull/12`).length, 1);
+      assert.deepEqual(refsIn(`merge https://${lookalike}/acme/widgets/pull/12`), []);
+    }
+    assert.equal(refsIn("merge https://www.github.com/acme/widgets/pull/12").length, 1);
   });
 
   test("a docs link to github.com counts as third-party on a tenant, one to the tenant's own org does not", () => {

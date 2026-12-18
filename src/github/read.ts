@@ -4,8 +4,10 @@
 // box account's credentials), and a failure to mint one is an error, not a fallback to the box account.
 // The setting is held in memory (src/data/access/identity.ts) and read again after a switch, so a switch takes effect in
 // every process without a restart.
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { homeOwner, NoHomeOwnerError, OWNER } from "../owners.ts";
 import { AppNotInstalledError, TOKEN_ENV, appChildEnv, installationToken } from "./install-token.ts";
 import { hostPattern } from "./host.ts";
@@ -158,6 +160,24 @@ export async function readEnv(owner?: string, deps: ReadDeps = {}): Promise<Read
     const why = missing ? `the GitHub App is not installed on ${o}` : `no installation token for ${o}: ${String((e as Error).message ?? e).replace(/\s+/g, " ").slice(0, 200)}`;
     throw new AppReadError(`app identity: ${why}`, missing);
   }
+}
+
+const REPO_DIR = fileURLToPath(new URL("../..", import.meta.url));
+
+/**
+ * The token of the read identity, for a request this process makes itself: under `app` an installation token of `owner` (else the
+ * tracked owner), under `box` what `gh auth token` prints in the repo's directory (the gh wrapper picks the account by directory);
+ * null when gh has none. Throws when no installation token can be minted.
+ */
+export async function readToken(owner?: string): Promise<string | null> {
+  const env = await readEnv(owner);
+  if (env) return env.GH_TOKEN ?? null;
+  return new Promise((resolve) => {
+    execFile("gh", ["auth", "token"], { cwd: REPO_DIR, timeout: 15_000, encoding: "utf8" }, (err, stdout) => {
+      const t = String(stdout ?? "").trim();
+      resolve(err || !/^[\w-]+$/.test(t) ? null : t);
+    });
+  });
 }
 
 const NETWORK_GIT = new Set(["fetch", "ls-remote", "clone", "pull"]);
