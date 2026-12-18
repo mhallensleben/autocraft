@@ -99,7 +99,7 @@ describe("links on a tenant", () => {
       process.env.AUTOCRAFT_GITHUB_HOST = host;
       setGithubHost(host);
       const page = `${host}/acme/widgets/pull/12`;
-      for (const own of [`https://${page}`, page, `(https://${page})`, `[the fix](https://${page})`, `<https://${page}>`, `https://outside.example/a,https://${page}`, `'https://outside.example/a','https://${page}'`]) {
+      for (const own of [`https://${page}`, page, `(https://${page})`, `[the fix](https://${page})`, `<https://${page}>`, `https://outside.example/a,https://${page}`, `'https://outside.example/a','https://${page}'`, `'https://outside.example/a','${page}'`]) {
         assert.equal(refsIn(`merge ${own}`).length, 1, own);
         assert.equal(readPrs(own, ["widgets"], owner).prs.length, 1, own);
       }
@@ -108,7 +108,9 @@ describe("links on a tenant", () => {
         assert.deepEqual(readPrs(other, ["widgets"], owner).prs, [], other);
       }
       // The paste box takes a list and splits it at commas first; a command reads the URL whole.
-      assert.deepEqual(refsIn(`merge https://outside.example/?u=a,${page}`), []);
+      for (const other of [`https://outside.example/?u=a,${page}`, `https://outside.example/?u='a','${page}'`, `'https://outside.example/?u=a,${page}'`]) {
+        assert.deepEqual(refsIn(`merge ${other}`), [], other);
+      }
     }
     assert.equal(refsIn(`https://github.com/acme/widgets/pull/12,https://github.com/acme/widgets/issues/13`).length, 2);
     for (const sep of [",", ";", "','"]) {
