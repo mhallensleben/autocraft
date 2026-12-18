@@ -182,6 +182,8 @@ The proxy follows at most three redirects, each to one of those hosts or GitHub'
 
 Requests to attachment URLs on the GitHub host (`github.com`, or the tenant of [GitHub Enterprise Cloud](#github-enterprise-cloud)) carry a GitHub token, which must be valid on that host; no other host gets it. The token comes from `AUTOCRAFT_IMAGE_TOKEN_FILE` when it is set: a file holding a token that can read the tracked repos and nothing more (a fine-grained read-only token). The file is read at start and again when it changes. The file is used under the GitHub App identity too, so unset the variable, and its older name `CRAFT_AUTO_IMAGE_TOKEN_FILE`, to have the proxy use installation tokens. When the variable is unset, the server uses an installation token of the image's owner under the App identity, else what `gh auth token` prints in the repo's directory. The server logs which source it uses at start, never the value.
 
+A tenant's attachments are never public, so the proxy is stricter with them. A mention does not say which repository an attachment belongs to: when tracked repositories share its URL, only a viewer who may read all of them gets it. The browser does not store it, and the disk cache serves it for at most 10 minutes before asking the tenant again.
+
 | Variable | Meaning |
 |---|---|
 | `AUTOCRAFT_IMAGE_TOKEN_FILE` | File with the image proxy's token. Default: unset, use `gh auth token`. |

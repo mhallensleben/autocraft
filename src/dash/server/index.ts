@@ -20,7 +20,7 @@ import { ImageIndex } from "./image-index.ts";
 import { visibleTo } from "../api/visible.ts";
 import { t } from "../../i18n/index.ts";
 import { ITEMS_MAX } from "../api/v2/request.ts";
-import { allowedImage, imageCacheControl, ImageProxy, imageTokenSource, registerImageRepos } from "./images.ts";
+import { allowedImage, imageCacheControl, ImageProxy, imageTokenSource, mayViewImage, registerImageRepos } from "./images.ts";
 import { TokenBucket } from "./limits.ts";
 import { dbReady, serveHealth } from "../../health.ts";
 import { serveChecks } from "../../health-checks.ts";
@@ -1208,13 +1208,13 @@ export async function createApp(opts: AppOptions & { routes: Route[] }) {
       return void res.end("method not allowed");
     }
     const ip = clientIp(req);
-    // An image is served only when one of the repos whose text contains it is visible to this user.
+    // An image is served only when a repo whose text contains it is visible to this user; a tenant's attachment, when all of them are.
     const raw = url.searchParams.get("u") ?? "";
-    const href = allowedImage(raw)?.href;
-    const owners = href ? await imageIndex.reposOf(href) : [];
-    if (owners.length) {
+    const image = allowedImage(raw);
+    const owners = image ? await imageIndex.reposOf(image.href) : [];
+    if (image && owners.length) {
       const visible = new Set(await visibleTo(db, makeUser(db, box, provider, session, false, await githubIdentity(db) === "app")));
-      if (!owners.some((o) => visible.has(o))) {
+      if (!mayViewImage(image, owners, visible)) {
         res.writeHead(404, secure({ "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }, "default-src 'none'"));
         return void res.end("not an image of a tracked repo");
       }

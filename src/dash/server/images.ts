@@ -23,6 +23,8 @@ const MAX_REDIRECTS = 3;
 const TIMEOUT_MS = 15_000;
 const TOKEN_TTL_MS = 60_000;
 const CACHE_TTL_MS = 7 * 86_400_000;
+// A tenant's attachment is read again after this long, so a copy does not outlive access that was withdrawn on GitHub by more.
+const TENANT_CACHE_TTL_MS = 10 * 60_000;
 const CACHE_MAX_BYTES = 512 * 1024 * 1024;
 
 // The web renderer (web/src/ui/molecules/Markdown.tsx) keeps a copy of these rules to
@@ -61,13 +63,21 @@ function check(raw: string, list: { host: string; path: RegExp }[]): URL | null 
 export const allowedImage = (raw: string): URL | null => check(raw, sources());
 const allowedRedirect = (raw: string): URL | null => check(raw, [...sources(), ...REDIRECT_ONLY]);
 const needsToken = (u: URL) => sources().some((s) => s.token && s.host === u.hostname);
+/** Whether the image is an attachment on a tenant, which is never public. */
+const tenantAttachment = (u: URL): boolean => !onDotcom() && needsToken(u);
+/**
+ * Whether a viewer who may read the repos `visible` may see the image, whose URL occurs in the text of `repos`. A mention does not say
+ * which repo an attachment belongs to, so a tenant's is shown only to a viewer who may read all of them.
+ */
+export const mayViewImage = (u: URL, repos: readonly string[], visible: ReadonlySet<string>): boolean =>
+  tenantAttachment(u) ? repos.every((r) => visible.has(r)) : repos.some((r) => visible.has(r));
 /**
  * The Cache-Control of a served image. A tenant's attachments are never public, so the browser does not store them: a copy would
- * outlive the session and the visibility check. The proxy's disk cache still saves the upstream fetch.
+ * outlive the session and the visibility check. The proxy's disk cache saves the upstream fetch for a short time (TENANT_CACHE_TTL_MS).
  */
 export const imageCacheControl = (raw: string): string => {
   const u = allowedImage(raw);
-  return !onDotcom() && u && needsToken(u) ? "private, no-store" : "private, max-age=86400";
+  return u && tenantAttachment(u) ? "private, no-store" : "private, max-age=86400";
 };
 
 // Served types, by magic bytes. SVG is never served: it is a document that
@@ -190,7 +200,7 @@ export class ImageProxy {
   async #load(url: URL, allow: () => boolean): Promise<ImageResult> {
     const file = this.#cacheDir ? join(this.#cacheDir, createHash("sha256").update(url.href).digest("hex")) : null;
     if (file) {
-      const hit = await this.#readCache(file);
+      const hit = await this.#readCache(file, tenantAttachment(url) ? TENANT_CACHE_TTL_MS : CACHE_TTL_MS);
       if (hit) return hit;
     }
     if (!allow()) return { status: 429, error: "too many image requests; wait a minute" };
@@ -257,10 +267,13 @@ export class ImageProxy {
     }
   }
 
-  async #readCache(file: string): Promise<ImageResult | null> {
+  async #readCache(file: string, ttlMs: number): Promise<ImageResult | null> {
     try {
       const s = await stat(file);
-      if (Date.now() - s.mtimeMs > CACHE_TTL_MS) return null;
+      if (Date.now() - s.mtimeMs > ttlMs) {
+        await unlink(file);
+        return null;
+      }
       const data = await readFile(file);
       const type = sniff(data);
       return type ? { status: 200, type, data } : null;
