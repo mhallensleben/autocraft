@@ -4,7 +4,7 @@ import type { Db } from "../db/index.ts";
 import { AUTO_RULE, askedByPerson, itemId, proposalOf, startedByPerson, triesKey, WEIGHT_AUTO, WEIGHT_DEFAULT } from "./contract.ts";
 import { t } from "../i18n/index.ts";
 import type { Ask, By, Carry, Cause, DroppedWork, Event, EventKind, EventLine, Facts, ItemEvent, ItemKey, ItemKind, ItemRow, Next, Part, Question, RecheckEvent, RecheckKey, Reduced, State, Tries, UpdateFirst, Via, Wait } from "./contract.ts";
-import { askedBy, DIFF_UNREAD_MAX, harnessTask, INFRA_LAYERS, isIssueReview, WORK_TRIES_MAX, type CancelledEnd, type CannotBlock, type FailedEnd, type FaultEnd, type InfraEnd, type RetryDecision, type RunEnd, type StoppedEnd, type Task, type TaskResult, type TaskSpec, type TaskState, type TaskTrigger, type UnreadEnd, type SourceSizeEnd, type CloneIncompleteEnd, type PackagesMissingEnd } from "../task/contract.ts";
+import { askedBy, DIFF_UNREAD_MAX, harnessTask, INFRA_LAYERS, isIssueReview, WORK_TRIES_MAX, type CancelledEnd, type CannotBlock, type FailedEnd, type PrReview, type FaultEnd, type InfraEnd, type RetryDecision, type RunEnd, type StoppedEnd, type Task, type TaskResult, type TaskSpec, type TaskState, type TaskTrigger, type UnreadEnd, type SourceSizeEnd, type CloneIncompleteEnd, type PackagesMissingEnd } from "../task/contract.ts";
 import type { Effect } from "../effects/contract.ts";
 import * as itemData from "../data/item/index.ts";
 import * as taskData from "../data/task/index.ts";
@@ -28,7 +28,7 @@ import { dismissMessage, reviewersOf } from "../task/takeover-text.ts";
 import { ruleTakesUp } from "../runner/core-route.ts";
 import { followUpEffects, postMergeEffects, postMergeReviewDue } from "../effects/followups.ts";
 import { endItemSessions, stopTasks } from "../task/stop.ts";
-import { steerKeptReviews } from "../task/review/steer.ts";
+import { queueSteers } from "../task/review/steer.ts";
 import { noteStep } from "./step-stats.ts";
 import { actorOf, emit, eventKeyOf, eventLine, isItemEvent, LINE_KINDS, recheckLine } from "./events.ts";
 import { JobEndedError } from "../runner/job-scope.ts";
@@ -111,7 +111,7 @@ export type ReduceDeps = {
   /** Ends the sessions and workspaces of an item that stopped (parked, merged, closed). */
   endItemSessions: typeof endItemSessions;
   /** For someone else's push that kept running reviews (Intent.steer): steers their live calls to the new head; called after the commit. */
-  steerReviews: typeof steerKeptReviews;
+  steerReviews: typeof queueSteers;
   /** An item's autorepin pins from GitHub, for the registered poll; called outside the transaction. */
   readPins: typeof readPins;
   /** A rule-approved PR head's sensitive-content reasons from GitHub into the loader's cache, before the transaction. */
@@ -152,7 +152,7 @@ export const REDUCE_DEPS: ReduceDeps = {
   // Through wrappers: src/task/stop.ts sits in an import cycle with this module's importers.
   stopTasks: (db, ids, at, known) => stopTasks(db, ids, at, known),
   endItemSessions: (db, item, at, why) => endItemSessions(db, item, at, why),
-  steerReviews: (db, item, taskIds, head) => steerKeptReviews(db, item, taskIds, head),
+  steerReviews: (db, item, taskIds, head) => queueSteers(db, item, taskIds, head),
 };
 
 export const depsOf = (d?: Partial<ReduceDeps>): ReduceDeps => (d ? { ...REDUCE_DEPS, ...d } : REDUCE_DEPS);
@@ -1410,14 +1410,26 @@ function afterUpdateReplies(item: ItemKey, gone: readonly { request: TaskSpec; w
  * (`more`: the pieces after the first; commentPieces). The body is scrubbed (src/runner/scrub.ts) before it is split, so a credential
  * is hidden as a whole and no piece grows past its limit when it is posted.
  */
-function postReply(it: Intent, task: Pick<Task, "id" | "kind" | "trigger">, result: { model?: string | null }, body: string): void {
+function postReply(it: Intent, task: Pick<Task, "id" | "kind" | "trigger">, result: { model?: string | null; prReview?: PrReview }, body: string): void {
   const item = it.row.item;
   const [first, ...more] = commentPieces(scrub(body));
-  it.effects.push({ item, as: null, key: `task-reply:${itemId(item)}:${task.id}`, kind: "comment", body: first ?? "", ...(more.length && { more }), note: { kind: task.kind, model: result.model ?? null } });
+  const review = result.prReview && prReviewFits(result.prReview);
+  it.effects.push({ item, as: null, key: `task-reply:${itemId(item)}:${task.id}`, kind: "comment", body: first ?? "", ...(more.length && { more }), note: { kind: task.kind, model: result.model ?? null }, ...(review && { review }) });
   const to = task.trigger.replyTo;
   if (to && (to.via === "discord" || to.via === "agent" || to.via === "dashboard")) {
     it.effects.push({ item, as: null, key: `task-reply-to:${itemId(item)}:${task.id}`, kind: "reply", via: to.via, ref: to.ref ?? null, body });
   }
+}
+
+/**
+ * A review's pull request form, scrubbed like the reply, when its body and every inline comment fit in one GitHub comment each;
+ * null otherwise, and the reply goes out as split comments.
+ */
+function prReviewFits(r: PrReview): PrReview | null {
+  const body = scrub(r.body);
+  if (commentPieces(body).length > 1) return null;
+  const comments = r.comments.map((c) => ({ ...c, body: scrub(c.body) }));
+  return comments.every((c) => commentPieces(c.body).length === 1) ? { ...r, body, comments } : null;
 }
 
 /**
@@ -1647,7 +1659,8 @@ function addFindings(row: ItemRow, task: Task, result: TaskResult, rec?: TaskRes
     const said = f.n ?? Math.max(0, ...before) + 1 + i;
     const n = taken.has(said) ? free() : said;
     taken.add(n);
-    const part: Part = { n, title: f.title, detail: f.detail, source: "review", blocking: f.blocking, ...(f.class && { class: f.class }), file: f.file, line: f.line, ...(f.placement && { placement: f.placement }), ...(f.severity && { severity: f.severity }), ...(f.stop && { stop: f.stop }), taskId: task.id, state: "listed" };
+    // The review's fix goes with the detail: the fix-up and a follow-up issue read it.
+    const part: Part = { n, title: f.title, detail: f.fix ? `${f.detail}\n\n${t("Fix: {text}", { text: f.fix })}` : f.detail, source: "review", blocking: f.blocking, ...(f.class && { class: f.class }), file: f.file, line: f.line, ...(f.placement && { placement: f.placement }), ...(f.severity && { severity: f.severity }), ...(f.stop && { stop: f.stop }), taskId: task.id, state: "listed" };
     // Code that belongs upstream is a follow-up, whatever the recommendation says: moving it is not a change to this PR.
     const inPr = approved && task.kind === "review" && task.scope === "pre-merge" && f.inPr === true;
     added.push(!held(part) && ((approved && f.blocking) || ((fixUp || (approved && (recommends(said) || inPr))) && !f.placement)) ? plan(part) : part);
@@ -2340,8 +2353,9 @@ async function stepNow(db: Db, item: ItemKey, at: string, events: readonly ItemE
     // Of a fold, work is dropped for the last event that ends or moves the item's work (a push, a merge, a close, a reopening).
     const dropCause = [...evs].reverse().find((e) => e.kind === "head-moved" || e.kind === "merged" || e.kind === "closed" || e.kind === "reopened") ?? event;
     row1 = withDropped(row1, intentDrops(original, row1, it, dropCause, liveList(facts0), task, cancelled, at));
-    // The reviews someone else's push kept are steered to its head once the step committed: git, the workspace and the calls'
-    // leases are reached outside the transaction. A failure leaves them unsteered, and their delta review follows as before.
+    // The reviews someone else's push kept are steered to its head once the step committed, by `steer` jobs (queueSteers): git,
+    // the workspace and the calls' leases are reached outside the transaction and outside this step, which the mirror's writes wait
+    // for (src/mirror.ts backgroundWritesApplied). A failure leaves them unsteered, and their delta review follows as before.
     const steer = it.steer;
     if (steer && db.inTransaction("write")) {
       db.afterCommit(async () => {

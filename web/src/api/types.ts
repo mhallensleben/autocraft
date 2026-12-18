@@ -133,6 +133,8 @@ export interface User {
   runRepos: RepoName[];
   /** the instance's GitHub Enterprise Cloud host (`<subdomain>.ghe.com`); absent: github.com */
   githubHost?: string;
+  /** a maintainer because GitHub grants write on a tracked repo, not added by an operator: no agent tokens, Task Runners or agent build share */
+  auto?: boolean;
 }
 export type InferenceTier = "top" | "mid" | "small";
 export type InferenceEffort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -232,18 +234,38 @@ export interface RepoLabels {
   conflicts: number;
 }
 
-/**
- * A repo's switch for automatic work (GET /api/repos/:repo/switch; POST with `{ on }` answers the same). On: AutoCraft also works the
- * items nobody started there (triage, reviews, fixes, the automatic merge rule); off: only what people start, approve or command runs.
- */
-export interface RepoSwitch {
-  repo: RepoName;
+/** A repo's automatic-work switches. Review: triage of new issues and review of pull requests nobody started; off, AutoCraft does
+ * nothing on its own in the repo. Fix: pushes fix-ups, CI fixes and conflict updates on items it works on its own. Merge: takes
+ * eligible pull requests to the merge queue without a merge command. Fix and Merge are off while Review is off. Fix red main
+ * (`mainfix`) works on a red default branch and is independent of the others. */
+export type SwitchName = "review" | "fix" | "merge" | "mainfix";
+
+export interface SwitchState {
   on: boolean;
   /** who last flipped it; null when nobody has */
   by: string | null;
   at: string | null;
-  /** the viewer may flip it: an operator, or a maintainer with write access to the repo */
+}
+
+/** A repo's switches (GET /api/repos/:repo/switch; POST with `{ switch, on }` answers the same). */
+export interface RepoSwitch {
+  repo: RepoName;
+  /** the Review switch */
+  on: boolean;
+  by: string | null;
+  at: string | null;
+  switches: Record<SwitchName, SwitchState>;
+  /** the viewer may flip them: an operator, or a maintainer with write access to the repo */
   mayFlip: boolean;
+}
+
+/** GET /api/repos/:repo/trusted: a person who may send review, investigate and fix-up on the repo's items from GitHub, with no AutoCraft login. */
+export interface TrustedUser {
+  /** The login when they were added; they are matched by `githubId`. */
+  login: string;
+  githubId: number;
+  addedBy: string;
+  addedAt: string;
 }
 
 export interface TrackedRepo {
@@ -264,9 +286,11 @@ export interface TrackedRepo {
   optionalChecks: string[];
   /** Check names seen on the repo's recent PRs and default-branch heads, with each workflow's `<workflow> / *` prefix. */
   seenChecks: string[];
-  /** The repo's switch for automatic work (RepoSwitch). False for repos that are not tracked. */
+  /** The repo's Review switch (RepoSwitch). False for repos that are not tracked. */
   on: boolean;
-  /** Whether the viewer may flip this repo's switch: an operator, or a maintainer with write access to the repo. */
+  /** Each switch's state (RepoSwitch.switches); all off for repos that are not tracked. */
+  switches: Record<SwitchName, boolean>;
+  /** Whether the viewer may flip this repo's switches: an operator, or a maintainer with write access to the repo. */
   canSwitch: boolean;
   /** The caller may change the repo's optional checks and build features (the same rule as canSwitch). */
   canManage: boolean;
@@ -288,6 +312,15 @@ export interface AccessEntry {
   agentWorkspaces: number | null;
   /** An operator's limit for the login's agent build pods at once; null: the instance setting. */
   agentBuilds: number | null;
+  /** A maintainer because GitHub grants write on a tracked repo; it lapses with that access. An operator's role change makes the row theirs. */
+  viaGithub: boolean;
+}
+
+/** A login an operator removed: GitHub write access does not add it again until an operator adds it. */
+export interface AccessBlock {
+  login: string;
+  by: string;
+  at: string;
 }
 
 export interface SessionInfo {
@@ -435,6 +468,7 @@ export interface GithubSetupLink {
 
 export interface AccessOverview {
   entries: AccessEntry[];
+  blocks: AccessBlock[];
   sessions: SessionInfo[];
   tokens: AccessToken[];
   /** The instance settings a login without an operator's limit gets: agent_workspaces_per_login and agent_build_slots_per_login. */
@@ -1574,11 +1608,13 @@ export type WorkspaceCallOutput = { output: string | null; chars: number };
  * repos with GitHub write; viewers: none). Viewers get `waiting` (every waiting item) and `running`; others get `mine` (items
  * they started, approved or stopped). `runner` is null for viewers and when model calls run on the server's own accounts.
  */
-/** One tracked repo on the Repos page: its counts, whether automatic work is on, and the breakers that paused a step. */
+/** One tracked repo on the Repos page: its counts, its switches, and the breakers that paused a step. */
 export interface MaintainRepo {
   name: RepoName;
-  /** The repo's switch (RepoSwitch). */
+  /** The repo's Review switch (RepoSwitch). */
   on: boolean;
+  /** Each switch's state (RepoSwitch.switches). */
+  switches: Record<SwitchName, boolean>;
   /** The reader runs the repo: an operator, or a maintainer with write access. */
   canRun: boolean;
   /** The repo's paused merge breaker, if any: its reason, and whether the reader may resume it (operators, maintainers with write access). */

@@ -141,15 +141,17 @@ export function createHttpApi(): Api {
     },
     repoSwitch: {
       get: (repo) => get(`/api/repos/${encodeURIComponent(repo)}/switch`),
-      set: (repo, on) => post(`/api/repos/${encodeURIComponent(repo)}/switch`, { on }),
+      set: (repo, name, on) => post(`/api/repos/${encodeURIComponent(repo)}/switch`, { switch: name, on }),
     },
     repoAdmin: {
-      list: () => get("/api/repos/all"),
+      settings: (name) => get(`/api/repos/settings?name=${encodeURIComponent(name)}`),
       track: (name) => post("/api/repos/track", { name }),
       untrack: (name) => post("/api/repos/untrack", { name }),
       setOptionalCheck: (name, check, on) => post(on ? "/api/repos/optional-check-add" : "/api/repos/optional-check-remove", { name, check }),
-      approveMainFixing: (name, approved) => post(approved ? "/api/repos/mainfix-approve" : "/api/repos/mainfix-revoke", { name }),
       setBuildFeature: (name, feature, on) => post("/api/repos/build-feature", { name, feature, on }),
+      trustedUsers: (name) => get(`/api/repos/${encodeURIComponent(name)}/trusted`),
+      addTrustedUser: (name, login) => post(`/api/repos/${encodeURIComponent(name)}/trusted/add`, { login }),
+      removeTrustedUser: (name, githubId) => post(`/api/repos/${encodeURIComponent(name)}/trusted/remove`, { githubId }),
     },
     inference: {
       get: () => get("/api/settings/inference"),
@@ -281,6 +283,12 @@ export function createHttpApi(): Api {
       check: (repo, body) => post(`/api/repos/${encodeURIComponent(repo)}/guidance/check`, body),
       save: (repo, body) => post(`/api/repos/${encodeURIComponent(repo)}/guidance`, body),
       rollback: (repo, body) => post(`/api/repos/${encodeURIComponent(repo)}/guidance/rollback`, body),
+    },
+    reviewInstructions: {
+      get: (repo) => get(`/api/repos/${encodeURIComponent(repo)}/review-instructions`),
+      check: (repo, body) => post(`/api/repos/${encodeURIComponent(repo)}/review-instructions/check`, body),
+      save: (repo, body) => post(`/api/repos/${encodeURIComponent(repo)}/review-instructions`, body),
+      rollback: (repo, body) => post(`/api/repos/${encodeURIComponent(repo)}/review-instructions/rollback`, body),
     },
     async signOut() {
       await call("POST", "/api/signout");

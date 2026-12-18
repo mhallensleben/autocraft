@@ -239,6 +239,13 @@ CREATE TABLE IF NOT EXISTS access (
   github_id INTEGER                   -- numeric GitHub user id, bound at the first sign-in; later sign-ins must match
 );
 
+-- Logins an operator removed from the access list. GitHub write access does not add them again, nor their GitHub account under
+-- another login; an operator's add ends the block.
+CREATE TABLE IF NOT EXISTS access_blocks (
+  login TEXT PRIMARY KEY COLLATE NOCASE,
+  by TEXT NOT NULL, at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   id_hash TEXT PRIMARY KEY,           -- sha256 of the cookie value
   login TEXT NOT NULL COLLATE NOCASE,
@@ -2145,7 +2152,7 @@ CREATE TABLE IF NOT EXISTS area_lists (
 );
 
 -- Revisions of the model prompts (src/data/prompts). scope 'base' is the instance-wide prompt; a repo name with prompt_id
--- 'repo.guidance' is that repo's guidance. A prompt without rows runs its code default (its implicit revision 1); the first
+-- 'repo.guidance' is that repo's guidance, 'repo.review' its review instructions. A prompt without rows runs its code default (its implicit revision 1); the first
 -- save writes revision 1 (kind release, follows 1) and revision 2 together. One row per prompt and scope is active.
 CREATE TABLE IF NOT EXISTS prompt_revisions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2862,6 +2869,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS workflow_events_archived ON workflow_events(re
 CREATE TABLE IF NOT EXISTS github_link_nudges (
   login TEXT PRIMARY KEY COLLATE NOCASE,
   at TEXT NOT NULL
+) WITHOUT ROWID;
+-- People a repo's runners trust to send `review`, `investigate` and `fix-up` on its items from GitHub comments, with no AutoCraft
+-- login (src/data/access/trusted.ts). Matched by GitHub user id; `login` is the login when the entry was added. No dashboard access.
+CREATE TABLE IF NOT EXISTS repo_trusted_users (
+  repo TEXT NOT NULL,
+  github_id INTEGER NOT NULL,
+  login TEXT NOT NULL,
+  added_by TEXT NOT NULL,
+  added_at TEXT NOT NULL,
+  PRIMARY KEY (repo, github_id)
 ) WITHOUT ROWID;
 
 -- Security deep scan (src/security). Private to operators and maintainers; never an input of the planner.

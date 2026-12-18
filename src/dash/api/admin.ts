@@ -3,11 +3,13 @@
 // maintainers also see override notes. The access list and every write here
 // are for operators. The server has already checked the Origin, the CSRF
 // header and the body size on POSTs.
-import { filtered, isHiddenRepo, listAuditPage, loadMainFixApprovals, loadRepoSwitches, loadTrackedRepos, setMainFixApproval, setRepoSwitches, type HiddenRepos } from "../../data/control/index.ts";
-import { endSessionById, listSessions, loadOverrides } from "../../data/access/index.ts";
+import { filtered, isHiddenRepo, listAuditPage, loadMainFixApprovals, loadRepoSwitches, loadTrackedRepos, RepoSwitchError, setMainFixApproval, setRepoSwitch, type HiddenRepos, type RepoSwitchRow } from "../../data/control/index.ts";
+import { SWITCH_NAMES, type SwitchName } from "../../core/scope.ts";
+import { addTrustedUser, endSessionById, listAccessBlocks, listSessions, loadOverrides, loadTrustedUsers, removeTrustedUser } from "../../data/access/index.ts";
+import type { GithubUser } from "../../github/users.ts";
 import { mayRunRepo } from "../repo-access.ts";
 import type {
-  AccessOverview, AuditEntry, AuditPage, Contributor, ContributorList, ContributorSort, RulePreview, RepoApproval, RepoSwitch, Tier, TrackedRepo, WhitelistRule,
+  AccessOverview, AuditEntry, TrustedUser, AuditPage, Contributor, ContributorList, ContributorSort, RulePreview, RepoApproval, RepoSwitch, Tier, TrackedRepo, WhitelistRule,
 } from "../../../web/src/api/types.ts";
 import { AccessError, addLogin, getAccess, isRole, LOGIN, listAccess, removeLogin, ROLES, setAgentLimits, setRole } from "../../access.ts";
 import { optionalChecksOf, seenChecksOf, setOptionalCheck } from "../../optional-checks.ts";
@@ -23,7 +25,7 @@ import { endTokens, listAllTokens, revokeAnyToken } from "../mcp/tokens.ts";
 import { dropPostingAuthorization } from "../../remote/restricted.ts";
 import { HttpError } from "../server/util.ts";
 import type { Req } from "../types.ts";
-import { hiddenRepos, visibleRepos } from "./visible.ts";
+import { allVisibleRepos, hiddenRepos, scanRepos, visibleRepos } from "./visible.ts";
 import { canSeeInternals } from "./staff.ts";
 import type { Db } from "../../db/index.ts";
 import { readConfig, setting, SETTINGS } from "../../data/control/index.ts";
@@ -45,6 +47,7 @@ export const AUDIT_ACTIONS = [
   "single-merge-max", "merge-train-depth", "merge-train-note", "merge-dry-run", "merge-settings", "flake-forget", "merge-train-depth", "merge-train-note", "merge-check", "merge-check-update", "merge-check-setting", "ci-check", "ci-check-update", "ci-check-end", "ci-setting", "ci-rerun", "label-create", "batch-pr-close", "batch-pr-edit", "fork-create", "assign", "unassign", "merge", "batch-push", "batch-pr", "shared-repos",
   "fasttrack-add", "fasttrack-remove", "fasttrack-weight", "abuse-limits", "outside-release", "outside-release-author", "merge-hold", "merge-release", "areas-edit", "areas-accept", "prompt-edit", "prompt-rollback", "ci-approve", "ci-revoke", "ci-run-approve", "ci-runs-recheck", "ci-rerun", "ci-cancel", "ci-restart", "cifix-push", "cifix-comment", "cifix-check", "postmerge-file", "eval-issue", "eval-comment", "eval-edit", "groom-comment", "eval-repo", "postmerge-file-one", "nightly-issue", "nightly-select", "postmerge-review", "postmerge-backfill", "postmerge-followup-implement",
   "act-group-applied", "answer-used", "base-changed", "batch-end-too-late", "batch-hold", "batch-blame", "batch-rerun", "batch-merged-after-end", "batch-start", "carry-queued", "classify-run", "compare-again", "conflict-comment", "conflict-comment-edit", "conflict-push", "resolution-push", "conversation-card", "conversation-card-dismiss", "conversation-card-edit", "decision-withdrawn", "duplicate-answer", "duplicate-group-ended", "duplicate-member-released", "duplicate-superseded", "env-change", "env-create", "env-rotate-key", "fix-again", "fixissue-check", "fixissue-claim", "fixissue-unclaim", "fixup-check", "item-gone", "merge-answer-superseded", "merge-freshness", "merge-held-for-discussion", "merge-question-withdrawn", "merge-refused", "preapproval", "github-app-register", "github-app-register-failed", "github-app-remove", "github-app-login-mode", "github-mention-set", "github-mention-clear", "github-app-link-create", "github-app-link-revoke", "github-app-link-use", "github-app-manager", "operator-fixup", "review-again", "scope-answer-lapsed", "task-cancel", "verify-again", "workspace-exclude", "transcript-store",
+  "trusted-add", "trusted-remove", "trusted-command",
 ];
 
 const isOperator = (req: Req): boolean => req.user.role === "operator";
@@ -267,18 +270,31 @@ export async function override(db: Db, req: Req, lookup: GithubUserLookup): Prom
 
 // ---- tracked repos ---------------------------------------------------------
 
+/** Every known repo's settings; a maintainer by GitHub write access reads only those of the repos it sees. */
 export async function allRepos(db: Db, req: Req): Promise<TrackedRepo[]> {
   if (!canSeeInternals(req)) throw new HttpError(403, "only operators and maintainers read the repo settings");
-  return await repoRows(db, req);
+  const rows = await repoRows(db, req);
+  if (!req.user.auto) return rows;
+  const visible = new Set(await allVisibleRepos(db, req));
+  return rows.filter((r) => visible.has(r.name));
+}
+
+/** GET /api/repos/settings?name=: one repo's settings (the repo page), for those who read every repo's (allRepos). */
+export async function repoSettings(db: Db, req: Req): Promise<TrackedRepo> {
+  if (!canSeeInternals(req)) throw new HttpError(403, "only operators and maintainers read the repo settings");
+  const name = required(req.query.get("name"), "name");
+  if (req.user.auto && !(await allVisibleRepos(db, req)).includes(name)) throw new HttpError(404, `${name} is not a known repo`);
+  return await oneRepo(db, req, name);
 }
 
 /** Every known repo, or the named one, with its settings: one wave whatever the number of repos (and one before it for the tracked names outside a read request, which shares them). */
 async function repoRows(db: Db, req: Req, only?: string): Promise<TrackedRepo[]> {
   const tracked = [...(await loadTrackedRepos(db, only === undefined ? undefined : [only])).keys()];
-  const [rows, mainFix, plans, optional, seen, shown, switches] = await db.together(() => Promise.all([
-    listAll(db), loadMainFixApprovals(db, tracked), planLabelsOf(db, tracked), optionalChecksOf(db), seenChecksOf(db, tracked), shownFeatures(db), repoSwitches(db),
+  const [rows, mainFix, plans, optional, seen, shown, switches, repoSw] = await db.together(() => Promise.all([
+    listAll(db, only), loadMainFixApprovals(db, tracked), planLabelsOf(db, tracked), optionalChecksOf(db), seenChecksOf(db, tracked), shownFeatures(db), repoSwitches(db),
+    loadRepoSwitches(db, tracked),
   ]));
-  return await Promise.all(rows.filter((r) => only === undefined || r.name === only).map(async (r): Promise<TrackedRepo> => {
+  return await Promise.all(rows.map(async (r): Promise<TrackedRepo> => {
     const t = !!r.tracked;
     const c = countPlan(plans.get(r.name) ?? []);
     const fix = mainFix.get(r.name);
@@ -290,6 +306,7 @@ async function repoRows(db: Db, req: Req, only?: string): Promise<TrackedRepo[]>
       mainFixing,
       optionalChecks: t ? optional(r.name) : [], seenChecks: t ? seen.get(r.name) ?? [] : [],
       on: t && !!r.on,
+      switches: switchesOf(t ? repoSw.get(r.name) : undefined),
       canSwitch,
       canManage: canSwitch,
       buildFeatures: t ? shown.map((feature) => ({ feature, on: switches(feature, r.name) })) : [],
@@ -297,7 +314,7 @@ async function repoRows(db: Db, req: Req, only?: string): Promise<TrackedRepo[]>
   }));
 }
 
-// One repo, for the endpoints that change a single repo's settings: the web patches it into its list, so the answer skips every other repo's label plan.
+// One repo, for the repo page and the endpoints that change a single repo's settings: no other repo's label plan or counts.
 async function oneRepo(db: Db, req: Req, name: string): Promise<TrackedRepo> {
   const [r] = await repoRows(db, req, name);
   if (!r) throw new HttpError(404, `${name} is not a known repo`);
@@ -332,33 +349,46 @@ export async function buildFeatureSwitch(db: Db, req: Req): Promise<TrackedRepo>
   return await oneRepo(db, req, name);
 }
 
+/** Each switch of a tracked repo, on or off; all off for a repo that is not tracked. */
+export const switchesOf = (s: RepoSwitchRow | undefined): Record<SwitchName, boolean> =>
+  Object.fromEntries(SWITCH_NAMES.map((n) => [n, !!s?.switches[n].on])) as Record<SwitchName, boolean>;
+
 async function switchOf(db: Db, req: Req, repo: string): Promise<RepoSwitch> {
   const s = (await loadRepoSwitches(db, [repo])).get(repo);
   if (!s) throw new HttpError(404, `${repo} is not tracked`);
-  return { repo, on: s.on, by: s.by, at: s.at, mayFlip: await maySwitch(req, repo) };
+  return { repo, on: s.on, by: s.by, at: s.at, switches: s.switches, mayFlip: await maySwitch(req, repo) };
 }
 
-/** GET /api/repos/:repo/switch: one tracked repo's switch, for anyone who may see the repo. */
+/** GET /api/repos/:repo/switch: one tracked repo's switches, Fix red main among them, for anyone who may see the repo. */
 export async function repoSwitch(db: Db, req: Req, repo: string): Promise<RepoSwitch> {
   if (isHiddenRepo(await hiddenRepos(db, req), repo)) throw new HttpError(404, `${repo} is not tracked`);
   return await switchOf(db, req, repo);
 }
 
-/** POST /api/repos/:repo/switch `{ on }`: on, AutoCraft also works the items nobody started in the repo; off, only what people start runs there. */
+/**
+ * POST /api/repos/:repo/switch `{ switch, on }` (`switch`: review, fix, merge or mainfix; Review when absent): flips one of the repo's
+ * switches (src/data/control/switch.ts setRepoSwitch). Fix and Merge cannot go on while Review is off (409), and Review off turns them off.
+ */
 export async function flipRepoSwitch(db: Db, req: Req, repo: string): Promise<RepoSwitch> {
-  const on = body(req).on;
+  const b = body(req);
+  const on = b.on;
   if (typeof on !== "boolean") throw new HttpError(400, "on must be true or false");
-  if (!await maySwitch(req, repo)) throw new HttpError(403, "only an operator, or a maintainer with write access to the repo, switches AutoCraft on or off for it");
-  const changed = await refused(async () => {
-    try {
-      return (await setRepoSwitches(db, [{ repo, on }], req.user.login)).changed.length > 0;
-    } catch (e) {
-      throw new RepoError((e as Error).message);
-    }
-  });
-  if (!changed) throw new HttpError(409, `AutoCraft is already ${on ? "on" : "off"} for ${repo}`);
+  const name = b.switch ?? "review";
+  if (!SWITCH_NAMES.includes(name as SwitchName)) throw new HttpError(400, `switch must be one of ${SWITCH_NAMES.join(", ")}`);
+  const which = name as SwitchName;
+  if (!await maySwitch(req, repo)) throw new HttpError(403, "only an operator, or a maintainer with write access to the repo, flips its switches");
+  let changed: boolean;
+  try {
+    changed = await setRepoSwitch(db, repo, which, on, req.user.login);
+  } catch (e) {
+    if (e instanceof RepoSwitchError) throw new HttpError(e.status, e.message);
+    throw e;
+  }
+  if (!changed) throw new HttpError(409, `${SWITCH_LABEL[which]} is already ${on ? "on" : "off"} for ${repo}`);
   return await switchOf(db, req, repo);
 }
+
+const SWITCH_LABEL: Record<SwitchName, string> = { review: "Review", fix: "Fix", merge: "Merge", mainfix: "Fix red main" };
 
 export async function track(db: Db, req: Req, on: boolean): Promise<TrackedRepo[]> {
   requireOperator(req, "manage tracked repos");
@@ -382,7 +412,9 @@ export async function accessOverview(db: Db, req: Req): Promise<AccessOverview> 
     entries: (await listAccess(db)).map((r) => ({
       login: r.login, role: r.role, addedBy: r.added_by, addedAt: r.added_at, note: r.note, sessions: perLogin.get(r.login.toLowerCase()) ?? 0,
       agentWorkspaces: r.agent_workspaces_max === null ? null : Number(r.agent_workspaces_max), agentBuilds: r.agent_build_slots_max === null ? null : Number(r.agent_build_slots_max),
+      viaGithub: r.source === "github",
     })),
+    blocks: await listAccessBlocks(db),
     sessions: sessions.map((s) => ({
       id: s.rowid, login: s.login, createdAt: s.created_at, lastSeen: s.last_seen, expiresAt: s.expires_at,
       userAgent: s.user_agent ? s.user_agent.slice(0, 200) : null, current: s.csrf === req.csrf,
@@ -488,9 +520,9 @@ export async function auditLog(db: Db, req: Req): Promise<AuditPage> {
   if (action && !actions.includes(action)) throw new HttpError(400, "unknown action");
   const limit = int(q.get("limit"), AUDIT_PAGE, 1, 500, "limit");
   const offset = int(q.get("offset"), 0, 0, 1e9, "offset");
-  // Security rows name their repo first in the target (`<repo>:scan:<id>`, `<repo>:finding:<n>`); a maintainer sees those of repos they can see.
-  // Every other row that names a repo in its target is left out for a maintainer who cannot see the repo.
-  const [visible, hidden] = operator ? [[], []] : await Promise.all([visibleRepos(db, req), hiddenRepos(db, req)]);
+  // Security rows name their repo first in the target (`<repo>:scan:<id>`, `<repo>:finding:<n>`); a maintainer sees those of repos whose
+  // scans it sees (scanRepos). Every other row that names a repo in its target is left out for a maintainer who cannot see the repo.
+  const [visible, hidden] = operator ? [[], []] : await Promise.all([visibleRepos(db, req).then((v) => scanRepos(db, req, v)), hiddenRepos(db, req)]);
   const { total, rows } = await listAuditPage(db, { login: login || undefined, action: action || undefined, limit, offset, ...(operator ? {} : { visible, hidden: [...hidden], actions }) });
   const entries: AuditEntry[] = rows.map((r) => ({ at: r.at, login: r.login, action: r.action, target: r.target, details: r.details }));
   return { entries, total, actions };
@@ -583,4 +615,50 @@ export async function mainFixApproval(db: Db, req: Req, approved: boolean): Prom
   });
   if (!changed) throw new HttpError(409, `${name} is ${approved ? "already" : "not"} approved for fixing a red main`);
   return await oneRepo(db, req, name);
+}
+
+// ---- trusted users -------------------------------------------------------------
+
+/** The GitHub account of a login: null when GitHub has no such account; throws when GitHub can't be reached. */
+export type GithubAccountLookup = (login: string) => Promise<GithubUser | null>;
+
+const trustedOf = async (db: Db, repo: string): Promise<TrustedUser[]> =>
+  (await loadTrustedUsers(db, repo)).map((u) => ({ login: u.login, githubId: u.githubId, addedBy: u.addedBy, addedAt: u.addedAt }));
+
+/** A tracked repo the user may run: who may see and change its trusted users. */
+async function trustedRepo(db: Db, req: Req, repo: string): Promise<string> {
+  if (!(await loadTrackedRepos(db, [repo])).has(repo) || isHiddenRepo(await hiddenRepos(db, req), repo)) throw new HttpError(404, `${repo} is not tracked`);
+  await requireRunRepo(req, repo);
+  return repo;
+}
+
+/** GET /api/repos/:repo/trusted: the people who may send review, investigate and fix-up on the repo's items from GitHub. */
+export async function trustedUsers(db: Db, req: Req, repo: string): Promise<TrustedUser[]> {
+  return await trustedOf(db, await trustedRepo(db, req, repo));
+}
+
+/** POST /api/repos/:repo/trusted/add `{ login }`: adds a GitHub user, by the id GitHub gives for the login now; audited. */
+export async function trustedAdd(db: Db, req: Req, repo: string, lookup: GithubAccountLookup): Promise<TrustedUser[]> {
+  await trustedRepo(db, req, repo);
+  const login = required(body(req).login, "login").replace(/^@/, "");
+  if (!LOGIN.test(login)) throw new HttpError(400, `not a GitHub login: ${JSON.stringify(login)}`);
+  let u: GithubUser | null;
+  try {
+    u = await lookup(login);
+  } catch {
+    throw new HttpError(502, "GitHub could not be reached to look up that login. Try again.");
+  }
+  if (!u) throw new HttpError(400, `${login} is not a GitHub user`);
+  if (u.type !== "User") throw new HttpError(400, `${u.login} is not a person's account`);
+  if (!await addTrustedUser(db, req.user.login, { repo, githubId: u.id, login: u.login })) throw new HttpError(409, `${u.login} is already trusted on ${repo}`);
+  return await trustedOf(db, repo);
+}
+
+/** POST /api/repos/:repo/trusted/remove `{ githubId }`: removes the entry of that GitHub user id; audited. */
+export async function trustedRemove(db: Db, req: Req, repo: string): Promise<TrustedUser[]> {
+  await trustedRepo(db, req, repo);
+  const id = body(req).githubId;
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) throw new HttpError(400, "githubId must be a GitHub user id");
+  if (!await removeTrustedUser(db, req.user.login, repo, id)) throw new HttpError(404, `GitHub user ${id} is not trusted on ${repo}`);
+  return await trustedOf(db, repo);
 }

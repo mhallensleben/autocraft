@@ -128,11 +128,14 @@ export class Client {
    * could not be minted, a timeout, a query that is too heavy) are not rate limits.
    */
   private readonly waits: boolean;
+  /** How long one call may take before it is killed and fails as Transient("timeout"). */
+  private readonly timeoutMs: number;
 
-  constructor(reserve: number, env?: Record<string, string>, o: { waits?: boolean } = {}) {
+  constructor(reserve: number, env?: Record<string, string>, o: { waits?: boolean; timeoutMs?: number } = {}) {
     this.reserve = reserve;
     this.env = env;
     this.waits = o.waits ?? true;
+    this.timeoutMs = o.timeoutMs ?? 120_000;
   }
 
   async sleepUntilReset(why: string): Promise<void> {
@@ -178,7 +181,7 @@ export class Client {
       const err: Buffer[] = [];
       let size = 0;
       const fail = (): void => { clearTimeout(timer); child.kill("SIGKILL"); reject(new Transient("timeout")); };
-      const timer = setTimeout(fail, 120_000);
+      const timer = setTimeout(fail, this.timeoutMs);
       child.stdout.on("data", (c: Buffer) => { size += c.length; if (size > (256 << 20)) fail(); else out.push(c); });
       child.stderr.on("data", (c: Buffer) => err.push(c));
       child.on("error", fail);
@@ -250,7 +253,7 @@ export class Client {
     // repository owner, for newItemsQuery) present the answer is that null field, which callers handle.
     const missingOnly = (r.errors.length > 0 && r.errors.every((e: Node) => e.type === "NOT_FOUND") && (!!r.data?.repository || !!r.data?.repositoryOwner)) || refused !== null;
     if (r.failed && !missingOnly) {
-      if (/502|503|504|timeout|eof|connection|unexpected end of json/.test(r.text)) throw new Transient(r.stderr.trim().slice(0, 200));
+      if (/502|503|504|timeout|eof|connection|error connecting|unexpected end of json/.test(r.text)) throw new Transient(r.stderr.trim().slice(0, 200));
       throw new GithubError(`gh failed: ${r.stderr.trim().slice(0, 500)}`, httpStatusOf(r.stderr), null);
     }
     const rl = r.data.rateLimit; // absent in mutation responses
@@ -1799,6 +1802,12 @@ export function syncChores(db: Db, querier: Querier, client: { remaining: number
     { name: "main-ci", run: () => mainCi.run(), skipped: () => mainCi.idle() },
     // Release download and star counts for the Downloads report; one failing repo is logged and skipped.
     chore("releases", async () => Number(await (await import("./downloads/poll.ts")).pollReleasesIfDue(db, undefined, Date.now(), (l) => console.log(l)))),
+    // Maintainers by GitHub write access that GitHub has not confirmed for an hour (src/access.ts sweepUnconfirmed).
+    chore("access: unconfirmed", async () => {
+      const n = await (await import("./access.ts")).sweepUnconfirmed(db);
+      if (n) console.log(`access: ${n} maintainer${n === 1 ? "" : "s"} by GitHub write access removed, unconfirmed for an hour`);
+      return n;
+    }),
     // GitHub App installations on accounts that are not allowed owners.
     chore("github app: sweep", async () => Number(await (await import("./github/allowed-owners.ts")).sweepInstallationsIfDue(db))),
     // The cached clones' compaction: git's automatic gc is off for them (src/github/compact.ts). Last, as it may run for minutes;

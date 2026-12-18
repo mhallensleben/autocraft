@@ -273,8 +273,22 @@ export type Placement = { upstream: string; issueIn: "upstream" | "here" };
  * `n`: the number the review's commands name it by, from the first new number its prompt gave and its place in the review's list.
  * `inPr`: a pre-merge review's finding in a file the PR's diff changes (src/task/kinds/review.ts reviewEnd). `part`: a fix-check's
  * finding that names a part the fix targeted and did not actually make. `stop`: why it stops the merge for a person's decision (StopClass).
+ * `fix`: how to fix it, in the review's words. `suggestion`: the exact replacement of lines `start` to `end` of `file` at the reviewed
+ * head, for a small fix inside the diff; posted as a suggested change.
  */
-export type Finding = { title: string; detail: string; blocking: boolean; class?: FindingClass; why?: string; file?: string; line?: number; n?: number; placement?: Placement; inPr?: true; part?: number; severity?: Severity; stop?: StopClass };
+export type Finding = {
+  title: string; detail: string; blocking: boolean; class?: FindingClass; why?: string; file?: string; line?: number; n?: number; placement?: Placement; inPr?: true; part?: number; severity?: Severity; stop?: StopClass;
+  fix?: string; suggestion?: Suggestion;
+};
+/** A finding's replacement for lines `start` to `end` (1-based, inclusive) of its file at the reviewed head. */
+export type Suggestion = { start: number; end: number; code: string };
+
+/**
+ * A review posted on a pull request as one GitHub pull request review at `head`: `body`, and one comment per finding anchored on a
+ * line of the PR's diff (`line`, or the range `startLine` to `line`). Its effect's comment body is the same review as one comment,
+ * which is posted instead when GitHub refuses the anchors or the head moved.
+ */
+export type PrReview = { head: string; body: string; comments: { path: string; line: number; startLine?: number; body: string }[] };
 /**
  * Work a task found beside its own, filed as a follow-up issue after the merge: `file` and `line` say where (the issue's
  * Location), `severity` how much it matters (a low one is noted on the item, not filed).
@@ -381,6 +395,10 @@ export type TaskResult = {
   summary: string;
   /** `replied`: the reply text, posted on the item's conversation and on the surface that asked. */
   reply?: string;
+  /** A review of a pull request: the reply as a pull request review with inline comments, posted in place of `reply` on GitHub. */
+  prReview?: PrReview;
+  /** Reviews: the reviewer's account of what it read and traced, posted folded under the findings. */
+  checked?: string;
   /** Reviews: findings become parts. */
   findings?: Finding[];
   /** Non-blocking work filed as follow-up issues. */
@@ -392,6 +410,11 @@ export type TaskResult = {
   uncovered?: string[];
   /** Verification review: targeted parts explicitly found absent after checking the current source. */
   verifiedClear?: number[];
+  /**
+   * Reviews of automatic work in a repo whose Fix switch is off (ItemStanding.fixesOff): the findings are posted as suggestions, and
+   * the closing recommendation says AutoCraft pushes no fix of its own.
+   */
+  suggestions?: true;
   /**
    * Reviews of a pull request: what the code does by type, whatever its label says (ChangeType). The automatic merge rule merges
    * only a head whose reviews state it and find none of the three.
@@ -938,8 +961,11 @@ export type DiscussionEntry = {
   maintainer?: boolean;
 };
 
-/** Who started the item and who approved its merge, as a task's prompt states them. */
-export type ItemStanding = Pick<ItemRow, "goal" | "started" | "approved">;
+/**
+ * Who started the item and who approved its merge, as a task's prompt states them. `fixesOff`: the item is automatic work and its
+ * repo's Fix switch is off (src/core/scope.ts gatesOf), so AutoCraft pushes no fix of its own to it.
+ */
+export type ItemStanding = Pick<ItemRow, "goal" | "started" | "approved"> & { fixesOff?: boolean };
 
 export type SessionInput = {
   task: Task;

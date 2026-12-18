@@ -13,6 +13,15 @@ export interface Access {
   workspaces_off: Generated<number>;
   agent_workspaces_max: number | null;
   agent_build_slots_max: number | null;
+  source: string | null;
+  source_checked_at: string | null;
+}
+
+export interface AccessBlocks {
+  login: string;
+  by: string;
+  at: string;
+  github_id: number | null;
 }
 
 export interface AccountUsageSamples {
@@ -2907,6 +2916,14 @@ export interface RepoStepApprovals {
   at: string;
 }
 
+export interface RepoTrustedUsers {
+  repo: string;
+  github_id: number;
+  login: string;
+  added_by: string;
+  added_at: string;
+}
+
 export interface ReporterStates {
   state_hash: string;
   reporter: string;
@@ -3397,6 +3414,12 @@ export interface TrackedRepos {
   workflow: Generated<string>;
   switched_by: string | null;
   switched_at: string | null;
+  fix_on: Generated<number>;
+  fix_by: string | null;
+  fix_at: string | null;
+  merge_on: Generated<number>;
+  merge_by: string | null;
+  merge_at: string | null;
 }
 
 export interface TranscriptWaits {
@@ -3614,6 +3637,7 @@ export interface WritePace {
 
 export interface DB {
   access: Access;
+  access_blocks: AccessBlocks;
   account_usage_samples: AccountUsageSamples;
   actions: Actions;
   activity_sync: ActivitySync;
@@ -3835,6 +3859,7 @@ export interface DB {
   repo_deps: RepoDeps;
   repo_permissions: RepoPermissions;
   repo_step_approvals: RepoStepApprovals;
+  repo_trusted_users: RepoTrustedUsers;
   reporter_states: ReporterStates;
   reporter_tokens: ReporterTokens;
   repos: Repos;
@@ -3889,6 +3914,7 @@ export interface DB {
   write_gate: WriteGate;
   write_pace: WritePace;
   "main.access": Access;
+  "main.access_blocks": AccessBlocks;
   "main.account_usage_samples": AccountUsageSamples;
   "main.actions": Actions;
   "main.activity_sync": ActivitySync;
@@ -4110,6 +4136,7 @@ export interface DB {
   "main.repo_deps": RepoDeps;
   "main.repo_permissions": RepoPermissions;
   "main.repo_step_approvals": RepoStepApprovals;
+  "main.repo_trusted_users": RepoTrustedUsers;
   "main.reporter_states": ReporterStates;
   "main.reporter_tokens": ReporterTokens;
   "main.repos": Repos;
@@ -4167,7 +4194,8 @@ export interface DB {
 
 /** Each table's and view's columns in table order (no rowid), for selecting a whole row: `kx.cols`. */
 export const COLUMNS = {
-  access: ["login", "role", "added_by", "added_at", "note", "github_id", "workspaces", "workspaces_off", "agent_workspaces_max", "agent_build_slots_max"],
+  access: ["login", "role", "added_by", "added_at", "note", "github_id", "workspaces", "workspaces_off", "agent_workspaces_max", "agent_build_slots_max", "source", "source_checked_at"],
+  access_blocks: ["login", "by", "at", "github_id"],
   account_usage_samples: ["account_id", "t", "five_hour_pct", "weekly_pct"],
   actions: ["id", "decision_id", "repo", "number", "kind", "state", "comment_url", "reason", "created_at", "attempts"],
   activity_sync: ["repo", "number", "head", "updated_at", "read_at", "error", "retry_at"],
@@ -4389,6 +4417,7 @@ export const COLUMNS = {
   repo_deps: ["repo", "upstream", "sha", "pins", "read_at"],
   repo_permissions: ["login", "repo", "permission", "checked_at"],
   repo_step_approvals: ["repo", "step", "by", "at"],
+  repo_trusted_users: ["repo", "github_id", "login", "added_by", "added_at"],
   reporter_states: ["state_hash", "reporter", "expires_at", "verifier"],
   reporter_tokens: ["reporter", "github_id", "login", "token_enc", "version", "updated_at", "status"],
   repos: ["name", "owner", "visibility", "default_branch", "open_prs", "open_issues", "synced_at", "high_water", "reconciled_at"],
@@ -4425,7 +4454,7 @@ export const COLUMNS = {
   task_runs: ["id", "task_id", "try", "runner_login", "runner_helper", "call_id", "workspace_id", "claimed_at", "ended_at", "end_kind", "outcome", "layer", "error", "fault", "end_data", "gate", "turns", "cost", "transcript", "restricted", "login_cuts", "cost_unreported", "first_call_id", "pass_record", "steer_record", "job_ends", "requested_workspace_id", "merged_default", "no_log_checks", "turn_state"],
   tasks: ["id", "repo", "number", "kind", "scope", "pushes", "instruction", "trigger", "requested_by", "requested_via", "head_at_start", "state", "outcome", "result", "pushed_head", "tries", "infra_failures", "not_before", "session_id", "created_at", "ended_at", "restricted"],
   token_usage: ["run_id", "agent", "stage", "model", "repo", "items", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "started_at", "ended_at", "cost_usd"],
-  tracked_repos: ["name", "added_by", "added_at", "pipeline", "workflow", "switched_by", "switched_at"],
+  tracked_repos: ["name", "added_by", "added_at", "pipeline", "workflow", "switched_by", "switched_at", "fix_on", "fix_by", "fix_at", "merge_on", "merge_by", "merge_at"],
   transcript_waits: ["secret_hash", "run_id", "call_id", "attempt", "outcome", "root", "until_ms"],
   user_settings: ["login", "key", "value", "updated_at"],
   user_token_revocations: ["id", "login", "token_enc", "queued_at", "kind", "aad", "attempts"],

@@ -24,6 +24,7 @@ import { takeoverHoursSqlite } from "./db/takeover-hours.ts";
 import { buildClassAutoSqlite } from "./db/build-class-auto.ts";
 import { repoSwitchSqlite } from "./db/repo-switch.ts";
 import { switchOffUnapprovedSqlite } from "./db/switch-off-unapproved.ts";
+import { repoGatesSqlite } from "./db/repo-gates.ts";
 import { runsRecheckSqlite } from "./db/runs-recheck.ts";
 import { ownersExplicitSqlite } from "./db/owners-explicit.ts";
 import { linksOnRowsSqlite } from "./db/links-on-rows.ts";
@@ -511,6 +512,13 @@ const BASE_COLUMNS: [table: string, column: string, type: string][] = [
   // Time a build pod run's pods waited, unscheduled, for room on a node, and since when its current pod waits: its deadline counts neither (src/build/launcher.ts).
   ["build_pod_runs", "waited_ms", "INTEGER NOT NULL DEFAULT 0"],
   ["build_pod_runs", "waiting_since", "TEXT"],
+  // The repo's Fix and Merge switches (src/data/control/switch.ts), each with who last flipped it and when; Review is `pipeline`.
+  ["tracked_repos", "fix_on", "INTEGER NOT NULL DEFAULT 0"],
+  ["tracked_repos", "fix_by", "TEXT"],
+  ["tracked_repos", "fix_at", "TEXT"],
+  ["tracked_repos", "merge_on", "INTEGER NOT NULL DEFAULT 0"],
+  ["tracked_repos", "merge_by", "TEXT"],
+  ["tracked_repos", "merge_at", "TEXT"],
 ];
 
 // Indexes on added columns: they can only be created once the column exists.
@@ -838,6 +846,12 @@ const STATE_COLUMNS: [table: string, column: string, type: string][] = [
   ["mcp_tokens", "task_runner", "INTEGER NOT NULL DEFAULT 0"],
   // JSON KeptAnswer[]: people's answers in their own words that the item's later work tasks carry (src/item/contract.ts ItemRow.answers).
   ["item_state", "answers", "TEXT"],
+  // `github`: AutoCraft added the login as a maintainer because GitHub grants it write access to a tracked repo (src/dash/server/write-access.ts);
+  // NULL: an operator set the row. `source_checked_at`: when GitHub last confirmed that write access for a `github` row.
+  ["access", "source", "TEXT"],
+  ["access", "source_checked_at", "TEXT"],
+  // The blocked row's GitHub account, so a renamed account stays blocked (src/dash/server/write-access.ts); NULL when it never signed in.
+  ["access_blocks", "github_id", "INTEGER"],
 ];
 
 const STATE_INDEXES = [
@@ -877,6 +891,9 @@ const STATE_INDEXES = [
   "CREATE UNIQUE INDEX IF NOT EXISTS main.item_event_inbox_key ON item_event_inbox(event_key)",
   // One restricted Task Runner per login (src/data/access/tokens.ts approveRunnerLoginRestricted inserts on conflict do nothing).
   "CREATE UNIQUE INDEX IF NOT EXISTS main.mcp_tokens_restricted_runner ON mcp_tokens(login) WHERE restricted = 1 AND kind = 'runner'",
+  // The issue in work whose PR an item is (src/data/control/started.ts startedExpr): without it Postgres may scan the repo's
+  // item_state rows once per row it scopes, which took the label plan past the statement timeout.
+  "CREATE INDEX IF NOT EXISTS main.item_state_pr ON item_state(repo, pr_number) WHERE pr_number IS NOT NULL",
 ];
 
 // Columns added to existing tables after their first release. CREATE TABLE IF NOT EXISTS leaves an older table as it was, so these are added here.
@@ -947,6 +964,7 @@ function backfill(db: DatabaseSync): void {
   sonarPrefixSqlite(db);
   repoSwitchSqlite(db);
   switchOffUnapprovedSqlite(db);
+  repoGatesSqlite(db);
   runsRecheckSqlite(db);
   ownersExplicitSqlite(db);
   linksOnRowsSqlite(db);

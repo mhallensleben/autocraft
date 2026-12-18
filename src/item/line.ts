@@ -6,6 +6,7 @@ import type { Command } from "../commands/contract.ts";
 import type { QueueWait } from "../merge/train/types.ts";
 import type { Task } from "../task/contract.ts";
 import { locale as activeLocale, setLocale, t } from "../i18n/index.ts";
+import { stepSwitch } from "../core/scope.ts";
 
 /** Runs `fn` with the given locale active (the i18n module holds one process-wide locale), then restores the previous one. */
 function inLocale<T>(locale: string | undefined, fn: () => T): T {
@@ -218,6 +219,7 @@ function queueSaid(close: QueueWait | undefined): Draft {
   if (close.kind === "resolution") {
     return said(t("Waiting in the landing queue: its changes conflict with #{n}'s, whose conflict resolution comes first; ends when that resolution is in a car or its task ended, and its own is asked.", { n: close.behind }), t("Waiting in the landing queue for #{n}'s conflict resolution", { n: close.behind }));
   }
+  if (close.kind === "next-pass") return said(t("Waiting in the landing queue for the next car; the next merge pass closes one; ends when a car takes it."), head);
   const what = close.kind === "quiet" ? t("a quiet time after the last approval") : close.kind === "hold" ? t("the oldest PR's hold limit")
     : close.kind === "pace" ? t("the pace between cars") : close.kind === "value" ? t("enough PRs to be worth a car")
     : close.kind === "repin" ? t("the repin of the car ahead") : close.kind === "red" ? t("the failed car ahead to be resolved")
@@ -471,6 +473,10 @@ function waitDraft(wait: Wait): Draft {
       if (wait.detail.by === "switch") {
         if (wait.ref === "switch:*") return shown(said(t("Automatic work is switched off everywhere; ends when an operator switches it on."), t("Automatic work is switched off everywhere")));
         const repo = refTail(wait.ref);
+        // Each step waits on the repo's switch of its kind (src/core/scope.ts stepSwitch).
+        const kind = wait.detail.step === undefined ? "review" : stepSwitch(wait.detail.step);
+        if (kind === "fix") return shown(said(t("Automatic fixes are switched off for {repo}; ends when a maintainer switches them on.", { repo }), t("Automatic fixes are switched off for {repo}", { repo })));
+        if (kind === "merge") return shown(said(t("Automatic merges are switched off for {repo}; ends when a maintainer switches them on.", { repo }), t("Automatic merges are switched off for {repo}", { repo })));
         return shown(said(t("Automatic work is switched off for {repo}; ends when a maintainer switches it on.", { repo }), t("Automatic work is switched off for {repo}", { repo })));
       }
       if (wait.detail.by === "breaker" && wait.ref.startsWith("breaker:merge:")) {
