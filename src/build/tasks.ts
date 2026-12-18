@@ -18,7 +18,7 @@ import { BuildError, envSettings } from "./envs.ts";
 import { toolchainImage } from "./pods.ts";
 import { chooseTasks, claimConfigKeys, satisfies, type ChooseOptions, type Chosen, type ClaimFit, type FitTask } from "./choose.ts";
 import { knownOwners, slugOf } from "../owners.ts";
-import { githubCodeload, githubHostField } from "../github/host.ts";
+import { githubCodeload, githubHostField, onDotcom } from "../github/host.ts";
 import { checkoutsOf, NO_GATE, type GateConfig } from "../worker/ext-checkouts.ts";
 import { parseSourceOverLimit, SOURCE_MISSING, SOURCE_REFUSED } from "../worker/tarball.ts";
 import { gateConfig } from "./gate-settings.ts";
@@ -366,6 +366,8 @@ export async function loseTask(db: Db, id: number, reason: string, cancelled = "
  * size limit, src/build/source-limit.ts) with the setting it comes from, the patch, and each step's name and artifact patterns.
  * `source: "clone"`: the task stage reads the source from AutoCraft's clone with the pod key (src/build/clone-source.ts) and the
  * source stage unpacks it; otherwise the source stage downloads `sourceUrl`.
+ * `baseSha` is what the source stage reads the build gate at. On a tenant it is null: the gate is not supported there, and an image of an
+ * earlier release would ask github.com for it, with the tenant's repo name, before its report shows the wrong host.
  */
 export type PodTask = {
   id: number; repo: string; headSha: string; baseSha: string | null; sourceUrl: string; source?: "clone"; sourceMaxBytes: number; sourceSetting: string; owners: Record<string, string>; githubHost?: string; gateConfig: GateConfig; patch?: string; steps: { name: string; artifacts: string[] }[];
@@ -377,7 +379,7 @@ export async function podTask(db: Db, envId: string, id: number): Promise<PodTas
   const [t, gate] = await Promise.all([loadWorkerTask(db, envId, id, { patch: true }).catch(mapped), gateConfig(db)]);
   const [limit, clone] = await Promise.all([sourceLimit(db, t.repo), cloneSourceRepos(db, [t.repo])]);
   return {
-    id: t.id, repo: t.repo, headSha: t.headSha, baseSha: t.baseSha, sourceUrl: sourceUrl(t.repo, t.headSha), ...(clone.has(t.repo) && { source: "clone" as const }), sourceMaxBytes: limit.bytes, sourceSetting: limit.setting, owners: knownOwners(), ...githubHostField(), gateConfig: gate,
+    id: t.id, repo: t.repo, headSha: t.headSha, baseSha: onDotcom() ? t.baseSha : null, sourceUrl: sourceUrl(t.repo, t.headSha), ...(clone.has(t.repo) && { source: "clone" as const }), sourceMaxBytes: limit.bytes, sourceSetting: limit.setting, owners: knownOwners(), ...githubHostField(), gateConfig: gate,
     ...(t.patch ? { patch: t.patch } : {}),
     steps: t.plan.map((s) => ({ name: s.name, artifacts: s.artifacts ?? [] })),
     ...(t.step === "warm" ? { warm: true as const } : {}),

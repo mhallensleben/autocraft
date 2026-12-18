@@ -10,6 +10,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { decodeManifest, encodeManifest, makeHeader } from "../src/warm/manifest.ts";
+import { setGateWorkflow } from "../src/build/gate-settings.ts";
 import { authenticate, createEnv, kubeReport, updateEnv } from "../src/build/envs.ts";
 import { deleteSetting, writeSetting } from "../src/data/control/index.ts";
 import { KubeError, type CapacityApi, type ExecResult, type KNode, type KPod, type KPvc, type KResourceQuota, type KubeApi } from "../src/build/kube-api.ts";
@@ -1529,7 +1530,7 @@ const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "us
 /** A fetch for the pod phases that fails the test on any request to GitHub and passes the rest (the worker API) through. */
 const noGithub = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = typeof input === "object" && "url" in input ? input.url : String(input);
-  if (/(^|\.)github\.com$/.test(new URL(url).hostname)) assert.fail(`the source was read from GitHub: ${url}`);
+  if (/(^|\.)(github(usercontent)?\.com|ghe\.com)$/.test(new URL(url).hostname)) assert.fail(`the source was read from GitHub: ${url}`);
   return await fetch(input, init);
 }) as typeof fetch;
 
@@ -1548,7 +1549,7 @@ async function cloneSetup(name: string, repos: Record<string, string>) {
   const k = new FakeKube();
   const st = new LauncherState();
   const run = () => launcherPass({ db: d, api: k, defaultImage: null, log: () => {}, now: () => clock }, st);
-  const task = async (repo: string, head: string) => await createTask(d, { step: "smoke-test", repo, headSha: head, requires: { os: "linux", toolchains: ["rust-stable"] }, plan: [{ name: "t", cmd: ["true"], network: "none", timeoutSec: 60 }] });
+  const task = async (repo: string, head: string, baseSha?: string) => await createTask(d, { step: "smoke-test", repo, headSha: head, baseSha, requires: { os: "linux", toolchains: ["rust-stable"] }, plan: [{ name: "t", cmd: ["true"], network: "none", timeoutSec: 60 }] });
   const was = process.env.AUTOCRAFT_FIXUP_DIR;
   process.env.AUTOCRAFT_FIXUP_DIR = fixups;
   const close = async () => {
@@ -1560,18 +1561,29 @@ async function cloneSetup(name: string, repos: Record<string, string>) {
   return { root, fixups, d, k, run, task, close };
 }
 
-/** The task and source phases of a task's pods on a scratch volume, as the task and source pods run them; the source pod's report. */
-async function podPhases(root: string, key: string, url: string) {
+/** The task and source phases of a task's pods on a scratch volume, as the task and source pods run them; the source pod's report. An `older` image knows no host but github.com. */
+async function podPhases(root: string, key: string, url: string, image: "current" | "older" = "current") {
   const work = join(root, "work");
   mkdirSync(work, { recursive: true });
   const message = join(root, "message");
   const env = { AUTOCRAFT_POD_WORK: work, AUTOCRAFT_POD_MESSAGE: message };
   assert.equal(await podPhase("task", { ...env, AUTOCRAFT_POD_KEY: key, AUTOCRAFT_WORKER_URL: url }, noGithub), 0, "the task pod reads its task");
-  const rc = await podPhase("source", env, noGithub);
-  return { work, rc, message: readFileSync(message, "utf8") };
+  const host = process.env.AUTOCRAFT_GITHUB_HOST;
+  if (image === "older") {
+    const file = join(work, "task.json");
+    const { githubHost: _, ...known } = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    writeFileSync(file, JSON.stringify(known));
+    delete process.env.AUTOCRAFT_GITHUB_HOST;
+  }
+  try {
+    const rc = await podPhase("source", env, noGithub);
+    return { work, rc, message: readFileSync(message, "utf8") };
+  } finally {
+    if (host !== undefined) process.env.AUTOCRAFT_GITHUB_HOST = host;
+  }
 }
 
-test("on a GitHub tenant a build goes on only when its source pod worked against the tenant; an older image's fails before a step runs", async () => {
+test("on a GitHub tenant a build goes on only when its source pod worked against the tenant; an older image's asks github.com for nothing and fails before a step runs", async () => {
   const s = await cloneSetup("tenant-host", { inner: "internal" });
   process.env.AUTOCRAFT_GITHUB_HOST = "octocorp.ghe.com";
   try {
@@ -1585,19 +1597,19 @@ test("on a GitHub tenant a build goes on only when its source pod worked against
     gitIn(s.root, "clone", "-q", "--bare", src, join(s.fixups, "inner"));
     const w = await startWorkerServer({ db: s.d, listen: "127.0.0.1:0" });
     try {
-      for (const image of ["current", "older"]) {
+      // With a gate configured, a source pod given a base commit reads the repo's workflow there.
+      await setGateWorkflow(s.d, "acme/ci/.github/workflows/gate.yml", "op");
+      for (const image of ["current", "older"] as const) {
         mkdirSync(join(s.root, image), { recursive: true });
-        const id = await s.task("inner", head);
+        const id = await s.task("inner", head, head);
         await s.run();
         const taskPod = s.k.only(id);
-        const phases = await podPhases(join(s.root, image), envOf(taskPod.spec.containers[0]).AUTOCRAFT_POD_KEY!, w.url);
+        const phases = await podPhases(join(s.root, image), envOf(taskPod.spec.containers[0]).AUTOCRAFT_POD_KEY!, w.url, image);
         resetAdoptedGithubHost();
         assert.equal(phases.rc, 0, phases.message);
         s.k.end(taskPod);
         await s.run();
-        // An older image's report is the same without the host.
-        const { githubHost: _, ...older } = JSON.parse(phases.message) as Record<string, unknown>;
-        s.k.end(s.k.only(id), { source: { exitCode: 0, message: image === "current" ? phases.message : JSON.stringify(older) } });
+        s.k.end(s.k.only(id), { source: { exitCode: 0, message: phases.message } });
         await s.run();
         const t = (await getTask(s.d, id))!;
         if (image === "current") {
