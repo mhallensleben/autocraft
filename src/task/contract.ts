@@ -82,6 +82,11 @@ export const SCOPE_SENTENCES: Partial<Record<TaskKind, string>> = {
 /** What started a task, kept with it (tasks.trigger). */
 export type TaskTrigger = {
   /**
+   * `review` (final) of a fresh check (Part.verify): the parts the check reads at the head. A finding that names a target confirms
+   * it; a separate, explicit clearance can clear it (src/item/reduce.ts verifyEnds).
+   */
+  verify?: number[];
+  /**
    * `fix`: the parts to make. A push `do` that answers a review's recommendation (src/commands/apply.ts): the open parts that
    * recommendation's `fix` names, which its fix-check judges (src/item/facts.ts owesCheck); `questionId` is that question.
    */
@@ -385,6 +390,8 @@ export type TaskResult = {
    * take the head until a later review reads every file; on a PR a person approved they are filed as a follow-up at the merge.
    */
   uncovered?: string[];
+  /** Verification review: targeted parts explicitly found absent after checking the current source. */
+  verifiedClear?: number[];
   /**
    * Reviews of a pull request: what the code does by type, whatever its label says (ChangeType). The automatic merge rule merges
    * only a head whose reviews state it and find none of the three.
@@ -728,7 +735,27 @@ export type TaskRun = {
    * whose session starts again with logs read afresh records what those show instead.
    */
   noLogChecks?: string[] | null;
+  /** The turn loop's state before the run's latest call (TurnState), noted with that call; absent when none was, and once the run ends. */
+  turnState?: TurnState;
 };
+
+/** The asks a try's turn loop counts, each with its own cap (src/task/session.ts turns). */
+export type TurnCounts = { refusals: number; reportAsks: number; emptyAsks: number; unusableAsks: number; lintAsks: number };
+
+/**
+ * A lint fix turn under way: the call whose report the posted-text lint refused, that report, the problems and the model it ran on.
+ * Whatever keeps the fix turn from giving a usable report ends the try with this report, without the refused texts. `end`: that
+ * end, as the try's plan finishes it, kept for a try that cannot go on from the fix call at all (its workspace lost); absent
+ * for a report the kind would push.
+ */
+export type LintFix = { call: string; report: SessionReport; problems: TextProblem[]; model?: string; end?: RunEnd };
+
+/**
+ * A turn loop's state before a turn: the turns taken, the asks counted, the follow-ups asked so far as a new session reads them
+ * (the fresh prompt's tail), and the lint fix that turn is, if it is one. Noted on the run with the turn's call, so a run that takes
+ * the call back goes on with it.
+ */
+export type TurnState = { n: number; counts: TurnCounts; again: string[]; lint?: LintFix };
 
 /** The retry rule's answer for a failed run, an infra failure, or a nothing-to-do whose trigger still holds (design 3.5). */
 export type RetryDecision =

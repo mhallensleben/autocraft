@@ -42,7 +42,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 
-export const HELPER_VERSION = "1.16.7";
+export const HELPER_VERSION = "1.16.8";
 
 // ---------------------------------------------------------------------------
 // Wire format: a copy of src/remote/protocol.ts (the helper is served alone, so it keeps its own).
@@ -589,7 +589,7 @@ export function toolLine(name, input) {
     case "Read": return `Reading ${rel(i.file_path)}`;
     case "Grep": return `Searching for "${clean(i.pattern, 50)}"${i.path ? ` in ${rel(i.path)}` : ""}`;
     case "Glob": return `Listing ${clean(i.pattern, 60)}${i.path ? ` in ${rel(i.path)}` : ""}`;
-    case "Agent": return `Asking the explorer: ${clean(i.description, 80)}`;
+    case "Agent": return i.subagent_type === undefined || i.subagent_type === "workspace-search" ? `Asking the explorer: ${clean(i.description, 80)}` : `Starting ${clean(i.subagent_type, 40)}: ${clean(i.description, 80)}`;
     case "mcp__items__item": return `Looking up ${itemRef(i)}`;
     case "mcp__items__similar_items": return `Looking for items similar to ${itemRef(i)}`;
     case "mcp__items__search_items": return `Searching items for "${clean(i.query, 50)}"`;
@@ -5974,7 +5974,7 @@ export const CLI_COMMANDS = [
   { path: ["runners", "revoke"], tool: "revoke_runner", args: ["id"], usage: "<id>", summary: "remove one: its credential ends" },
   { path: ["limits"], tool: "list_agent_limits", usage: "[--format json]", summary: "agents' per-login limits: the instance settings for live workspaces and build pods at once, and each login an operator set its own for", why: OPERATOR_WHY, needs: N_OPERATOR },
   { path: ["limits", "set"], tool: "set_agent_limits", args: ["login"], usage: "<login> [--workspaces N] [--builds N]", summary: "set one login's own limit of live agent workspaces or agent build pods at once (0 clears it: the instance setting applies); audited", why: OPERATOR_WHY, needs: N_OPERATOR_COMMAND, example: `autocraft limits set kiri-n --workspaces 2 --builds 2` },
-  { path: ["discord", "channel"], tool: "set_discord_channel", args: ["channel_id"], usage: "<channel id> [--watched on|off] [--review on|off] [--runner on|off]", summary: "set a Discord channel's switches: watched, review (a review channel, where people without write access have their own pull requests and issues reviewed) and runner (allowed members connect their own restricted Task Runner there); audited", why: () => "only operators change the Discord settings (with a credential that sends commands)", needs: N_OPERATOR_COMMAND, example: `autocraft discord channel 1234567890 --review on` },
+  { path: ["discord", "channel"], tool: "set_discord_channel", args: ["channel_id"], usage: "<channel id> [--watched on|off] [--review on|off] [--runner on|off] [--alerts on|off]", summary: "set a Discord channel's switches: watched, review (a review channel, where people without write access have their own pull requests and issues reviewed), runner (allowed members connect their own restricted Task Runner there) and alerts (the channel keeps the health-check status board and gets failure and recovery posts); audited", why: () => "only operators change the Discord settings (with a credential that sends commands)", needs: N_OPERATOR_COMMAND, example: `autocraft discord channel 1234567890 --review on` },
   { path: ["discord", "runner-roles"], tool: "set_discord_runner_roles", args: ["guild_id"], rest: "role_ids", usage: "<guild id> <role id>... | <guild id> --role-ids \"\"", summary: "set the Discord roles that allow connecting a restricted Task Runner (exactly these; none: nobody can connect); audited", why: () => "only operators change the Discord settings (with a credential that sends commands)", needs: N_OPERATOR_COMMAND, example: `autocraft discord runner-roles 1234567890 2345678901` },
   { path: ["jobs"], tool: "list_jobs", usage: "[--state S] [--step S] [--limit N] [--cursor C]", summary: "pipeline jobs as on the Pipeline page", example: `autocraft jobs --state failed --limit 20` },
   { path: ["jobs", "cancel"], tool: "cancel_job", args: ["id"], usage: "<id>", summary: "cancel a pipeline job", why: repoWhy, needs: N_REPO, example: `autocraft jobs cancel 4711` },

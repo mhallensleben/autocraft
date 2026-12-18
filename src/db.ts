@@ -219,6 +219,8 @@ const BASE_COLUMNS: [table: string, column: string, type: string][] = [
   ["merge_repo_state", "outside_sha", "TEXT"],
   ["merge_repo_state", "outside_at", "TEXT"],
   ["merge_repo_state", "outside_first", "TEXT"],
+  // The outside pushes the train saw, kept across series to size the hold (src/merge/train/outside.ts): JSON [{ head, at }].
+  ["merge_repo_state", "outside_history", "TEXT"],
   // The train's per-PR marks across passes, which may run in any merge job (src/data/merge/train.ts TrainMarks): JSON.
   ["merge_repo_state", "train_marks", "TEXT"],
   // The train's recent rebuilds for outside pushes, for its rebuild cap (src/data/merge/train.ts OutsideState): JSON.
@@ -776,6 +778,9 @@ const STATE_COLUMNS: [table: string, column: string, type: string][] = [
   // read. A session started again with logs read afresh records those. SQL NULL: nothing recorded (no such read, or a run started
   // before the column).
   ["task_runs", "no_log_checks", "TEXT"],
+  // An open run's turn loop state before its latest call (src/task/contract.ts TurnState), written with the call's note on the run,
+  // so a run that takes the call back after a park or a restart goes on with it: JSON. NULL: no call noted with one, or the run ended.
+  ["task_runs", "turn_state", "TEXT"],
   // When a person last asked for a plain issue review, investigated before or not; `investigate` clears it (src/item/contract.ts ItemRow.reviewAskedAt).
   ["item_state", "review_asked_at", "TEXT"],
   // When a merge train car's first refused rerun of its failed jobs was taken back (src/merge/train/ci.ts rerunFailed): the
@@ -800,6 +805,18 @@ const STATE_COLUMNS: [table: string, column: string, type: string][] = [
   ["mcp_tokens", "discord_user_sealed", "TEXT"],
   // A channel where `/autocraft runner connect` and `setup` are allowed (a thread counts under its parent's).
   ["discord_channels", "runner", "INTEGER NOT NULL DEFAULT 0"],
+  // A channel that carries the operators' control panel (src/discord/command-panel.ts), and that panel's message id there.
+  ["discord_channels", "command", "INTEGER NOT NULL DEFAULT 0"],
+  ["discord_channels", "command_message", "TEXT"],
+  // When a manual break (pulled from the control panel, src/data/control/trips.ts pullBreak) ends by itself; NULL: until released.
+  ["stage_trips", "expires_at", "TEXT"],
+  // 1: the health-check status board is kept in this channel and its failures and recoveries posted (src/discord/channel-alerts.ts); alerts_message is the board's message.
+  ["discord_channels", "alerts", "INTEGER NOT NULL DEFAULT 0"],
+  ["discord_channels", "alerts_message", "TEXT"],
+  // 1: a forum parent (Discord type 15), which takes posts and no plain message, so it cannot be an alert channel; set at the bot's next report.
+  ["discord_channels", "forum", "INTEGER NOT NULL DEFAULT 0"],
+  // Counts the times the status board was switched off, so a pass sees an off and on within one interval (src/discord/channel-alerts.ts).
+  ["discord_channels", "alerts_epoch", "INTEGER NOT NULL DEFAULT 0"],
   // A review that ran (or runs) on its starter's restricted Task Runner: its result is not used for any decision.
   ["tasks", "restricted", "INTEGER NOT NULL DEFAULT 0"],
   // A try that ran on its starter's restricted Task Runner: its error is that runner's own text, which the self-eval does not read.
