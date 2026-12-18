@@ -7,7 +7,8 @@ import { wholeReplyJson } from "../core/reply-json.ts";
 import { REGISTRY, SKILLS, entryNamed, type Risk, type SkillDef, type SkillId } from "../skills/registry.ts";
 import type { TaskKind } from "../task/contract.ts";
 import type { Command } from "./contract.ts";
-import { linkHostPattern } from "../github/host.ts";
+import { itemLinks } from "../core/item-links.ts";
+import { webHostPattern } from "../github/host.ts";
 import { WEIGHT_MAX, WEIGHT_MIN, WEIGHT_WORDS, type CloseReason, type ItemRef } from "./parsed.ts";
 
 /**
@@ -219,7 +220,7 @@ function sequenceProblem(steps: readonly PlanStep[]): string | null {
 /** Items in a written target (`photocraft#12`, a link, or `#12` in `repo`). */
 function refsOf(s: string, repo: string): ItemRef[] {
   const out: ItemRef[] = [];
-  for (const m of s.matchAll(new RegExp(String.raw`${linkHostPattern()}\/[\w.-]+\/([\w.-]+)\/(?:issues|pull)\/(\d+)`, "gi"))) out.push({ repo: m[1]!, number: Number(m[2]) });
+  for (const l of itemLinks(s, webHostPattern())) out.push({ repo: l.repo, number: l.number });
   for (const m of s.matchAll(/((?:[\w.-]+\/)?[\w.-]+)#(\d+)/g)) out.push({ repo: m[1]!, number: Number(m[2]) });
   for (const m of s.matchAll(/(?<![\w./-])#(\d+)/g)) out.push({ repo, number: Number(m[1]) });
   return out;

@@ -69,11 +69,6 @@ export const noreplyEmail = (id: number | string, login: string): string => `${i
 export const hostPattern = (): string => githubHost().replace(/\./g, "\\.");
 /** The web host and, on github.com, its www alias, as a regular-expression fragment. */
 export const webHostPattern = (): string => (onDotcom() ? "(?:www\\.)?github\\.com" : hostPattern());
-/**
- * webHostPattern for links inside a text: the host right after `https://`, or written without a scheme at the start of a word. Not
- * the end of a longer host name, nor a part of another URL's path or query (`https://example.com/github.com/o/r/pull/1`).
- */
-export const linkHostPattern = (): string => String.raw`(?:(?<=https?:\/\/)|(?<![\w.\/@=?&-]))${webHostPattern()}`;
 /** A pull request's page URL as gh prints it (`https://<host>/<owner>/<repo>/pull/<n>`), with the number as group 1. */
 export const prUrlPattern = (): RegExp => new RegExp(String.raw`^https:\/\/${hostPattern()}\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/pull\/(\d+)$`);
 /** Whether `host` (a URL's hostname) is the instance's GitHub web host. */

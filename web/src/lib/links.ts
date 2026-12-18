@@ -1,5 +1,6 @@
 // Readable URLs for items, batches. No framework imports: the server and the tests load this file directly.
 import type { ItemKind } from "../api/types.ts";
+import { itemLinks, type ItemLink } from "../../../src/core/item-links.ts";
 
 // The instance's GitHub host, from `/api/me` (absent there: github.com), set before the app renders.
 let host = "github.com";
@@ -8,8 +9,8 @@ export const setGithubHost = (next: string | undefined): void => { host = next |
 export const githubWeb = (): string => `https://${host}`;
 /** The web host as a regular-expression fragment; on github.com with its www alias. */
 const hostPattern = (): string => (host === "github.com" ? "(?:www\\.)?github\\.com" : host.replace(/\./g, "\\."));
-/** A GitHub pull request page in a token, as a link or without its scheme, but not in another URL's path or query: owner, repo and number as groups 1 to 3. */
-export const githubPrPattern = (): RegExp => new RegExp(String.raw`(?:(?<=https?:\/\/)|(?<![\w.\/@=?&-]))${hostPattern()}\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)`, "i");
+/** The first pull request link of a token on this instance's GitHub host (src/core/item-links.ts). */
+export const githubPrLink = (token: string): ItemLink | undefined => itemLinks(token, hostPattern()).find((l) => l.kind === "pull");
 
 // Owner of each visible repo, from `/api/repos/owners`, set before the app renders and after a repo is tracked. Repo names are
 // unique across owners. A repo the API names no owner for gets no GitHub link.
