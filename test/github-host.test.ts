@@ -108,7 +108,7 @@ describe("links on a tenant", () => {
         assert.deepEqual(readPrs(other, ["widgets"], owner).prs, [], other);
       }
       // The paste box takes a list and splits it at commas first; a command reads the URL whole.
-      for (const other of [`https://outside.example/?u=a,${page}`, `https://outside.example/?u='a','${page}'`, `'https://outside.example/?u=a,${page}'`]) {
+      for (const other of [`https://outside.example/?u=a,${page}`, `https://outside.example/?u='a','${page}'`, `'https://outside.example/?u=a,${page}'`, `'https://outside.example/?u='a','${page}'`]) {
         assert.deepEqual(refsIn(`merge ${other}`), [], other);
       }
     }

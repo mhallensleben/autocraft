@@ -5,7 +5,6 @@ export type ItemLink = { owner: string; repo: string; kind: "issues" | "pull"; n
 /**
  * The rest of a URL: to whitespace, a double quote, backtick or angle bracket, a closing bracket it did not open (a Markdown link's), or a
  * comma or semicolon before `next`, with the single quotes around either URL of a quoted list. Any other single quote is part of the URL.
- * A `next` that starts with a lookbehind can ask for what stands before it, such as the quotes.
  */
 const urlRest = (next: string): string =>
   String.raw`(?:\([^\s()<>"${"`"}]*\)|\[[^\s\[\]<>"${"`"}]*\]|[^\s)\]<>"${"`"},;']|(?!'?[,;]'?(?:${next}))[,;'])`;
@@ -19,9 +18,9 @@ export function itemLinks(text: string, host: string): ItemLink[] {
   const own = new RegExp(String.raw`^(?:https?:\/\/)?${item}`, "i");
   const scheme = String.raw`https?:\/\/`;
   // URLs come first in the alternation, so one is taken whole before anything inside it can be read as a link of its own. After an item's
-  // own URL a list may go on without a scheme; in another URL such text is part of its path or query, unless the URL opened with a single
-  // quote and that quote closes before the comma.
-  const candidates = new RegExp(String.raw`${scheme}${item}${urlRest(`${scheme}|${item}`)}*|(?<=')${scheme}${urlRest(`${scheme}|(?<='[,;]')${item}`)}+|${scheme}${urlRest(scheme)}+|(?<![\w.\/@=?&#%-])${item}`, "gi");
+  // own URL a list may go on without a scheme; in another URL such text is part of its path or query, unless the URL is an
+  // entry of a quoted list: it opened with a single quote and holds none before the one that closes it.
+  const candidates = new RegExp(String.raw`${scheme}${item}${urlRest(`${scheme}|${item}`)}*|(?<=')${scheme}[^\s<>"'${"`"}]+(?='[,;]'${item})|${scheme}${urlRest(scheme)}+|(?<![\w.\/@=?&#%-])${item}`, "gi");
   return [...text.matchAll(candidates)].flatMap(([s]) => {
     const m = own.exec(s);
     return m ? [{ owner: m[1]!, repo: m[2]!, kind: m[3]!.toLowerCase() as ItemLink["kind"], number: Number(m[4]) }] : [];
