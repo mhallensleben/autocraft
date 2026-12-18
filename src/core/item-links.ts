@@ -3,10 +3,11 @@
 export type ItemLink = { owner: string; repo: string; kind: "issues" | "pull"; number: number };
 
 /**
- * A whole URL: to whitespace, a quote or angle bracket, a closing bracket it did not open (a Markdown link's), or a comma or semicolon
- * before another URL.
+ * The rest of a URL: to whitespace, a double quote, backtick or angle bracket, a closing bracket it did not open (a Markdown link's), or a
+ * comma or semicolon before `next`, with the single quotes around either URL of a quoted list. Any other single quote is part of the URL.
  */
-const URL_TEXT = String.raw`https?:\/\/(?:\([^\s()<>"${"`"}]*\)|\[[^\s\[\]<>"${"`"}]*\]|[^\s)\]<>"${"`"},;]|[,;](?!https?:\/\/))+`;
+const urlRest = (next: string): string =>
+  String.raw`(?:\([^\s()<>"${"`"}]*\)|\[[^\s\[\]<>"${"`"}]*\]|[^\s)\]<>"${"`"},;']|(?!'?[,;]'?(?:${next}))[,;'])`;
 
 /**
  * The item links of `text` on the GitHub host that the regular-expression fragment `host` matches, in order: URLs whose own host it is,
@@ -15,8 +16,10 @@ const URL_TEXT = String.raw`https?:\/\/(?:\([^\s()<>"${"`"}]*\)|\[[^\s\[\]<>"${"
 export function itemLinks(text: string, host: string): ItemLink[] {
   const item = String.raw`${host}\/([\w.-]+)\/([\w.-]+)\/(issues|pull)\/(\d+)`;
   const own = new RegExp(String.raw`^(?:https?:\/\/)?${item}`, "i");
-  // URLs come first in the alternation, so one is taken whole before anything inside it can be read as a link of its own.
-  const candidates = new RegExp(String.raw`${URL_TEXT}|(?<![\w.\/@=?&#%-])${item}`, "gi");
+  const scheme = String.raw`https?:\/\/`;
+  // URLs come first in the alternation, so one is taken whole before anything inside it can be read as a link of its own. After an item's
+  // own URL a list may go on without a scheme; in another URL such text is part of its path or query.
+  const candidates = new RegExp(String.raw`${scheme}${item}${urlRest(`${scheme}|${item}`)}*|${scheme}${urlRest(scheme)}+|(?<![\w.\/@=?&#%-])${item}`, "gi");
   return [...text.matchAll(candidates)].flatMap(([s]) => {
     const m = own.exec(s);
     return m ? [{ owner: m[1]!, repo: m[2]!, kind: m[3]!.toLowerCase() as ItemLink["kind"], number: Number(m[4]) }] : [];
