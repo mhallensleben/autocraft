@@ -3,6 +3,9 @@ import { spawnSync } from "node:child_process";
 import { afterEach, describe, test } from "node:test";
 import { GithubHostError, adoptGithubHost, applyGithubHost, githubApi, parseGithubHost, prUrlPattern, resetAdoptedGithubHost } from "../src/github/host.ts";
 import { appChildEnv, identityGitArgs } from "../src/github/install-token.ts";
+import { GitHubProvider } from "../src/dash/server/provider.ts";
+import { loadOwners } from "../src/owners.ts";
+import { resolveGate } from "../src/worker/gate.ts";
 import { githubUserId } from "../src/github/users.ts";
 import { refsIn } from "../src/commands/read.ts";
 import { readPrs } from "../web/src/lib/pastedPrs.ts";
@@ -79,6 +82,34 @@ describe("user lookup", () => {
     process.env.AUTOCRAFT_GITHUB_HOST = "github.com";
     assert.equal(await githubUserId("jane", undefined, async () => "tenant-token"), 7);
     assert.deepEqual(sent, [null]);
+  });
+});
+
+describe("sign-in permissions on a tenant", () => {
+  test("every page of the user's repos is read", async (t) => {
+    loadOwners(() => ({ rows: [{ name: "widgets", owner: "acme" }], home: null }));
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const second = new URL(url).searchParams.get("page") === "2";
+      const next = `<https://api.${TENANT}/user/repos?page=2>; rel="next"`;
+      return Response.json([{ full_name: `acme/${second ? "widgets" : "other"}`, permissions: { push: true } }], { headers: second ? {} : { link: next } });
+    });
+    onTenant();
+    const p = await new GitHubProvider("id", "secret").permissions("token", ["widgets"], new Set());
+    assert.ok(p !== "unauthorized");
+    assert.equal(p.get("widgets"), "write");
+  });
+});
+
+describe("build gate on a tenant", () => {
+  test("is not looked up, so a build does not depend on an answer to a request without a token", async () => {
+    const asked: string[] = [];
+    const get = (async (url: string) => { asked.push(url); throw new Error("timed out"); }) as unknown as typeof fetch;
+    const resolve = () => resolveGate("widgets", "a".repeat(40), (r) => `acme/${r}`, { workflow: "acme/ci/.github/workflows/gate.yml", checkouts: [] }, get);
+    await assert.rejects(resolve());
+    assert.equal(asked.length, 1);
+    onTenant();
+    assert.equal(await resolve(), null);
+    assert.equal(asked.length, 1);
   });
 });
 

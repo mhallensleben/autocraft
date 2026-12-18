@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WorkerConfig } from "./config.ts";
-import { checkoutRefs, checkoutsLine, isCommitId, resolveGate, type GateEnv } from "./gate.ts";
+import { checkoutRefs, checkoutsLine, isCommitId, noGateReason, resolveGate, type GateEnv } from "./gate.ts";
 import type { CheckoutRef, GateConfig } from "./ext-checkouts.ts";
 import { downloadAndExtract } from "./tarball.ts";
 import { githubCodeload } from "../github/host.ts";
@@ -131,7 +131,7 @@ export async function prepareEnvironment(cfg: WorkerConfig, task: { repo: string
   const base = task.baseSha;
   const gate = base ? await resolveGate(task.repo, base, o.slugOf, o.gate, o.fetchImpl) : null;
   if (!base || !gate) {
-    const why = !base ? "no base commit for this task" : o.gate.workflow === null ? "no gate workflow is configured" : "no CI gate for this repo at the base commit";
+    const why = noGateReason(base, o.gate);
     if (!display) {
       o.log(`${why}; using the stock image\n`);
       return stock;
